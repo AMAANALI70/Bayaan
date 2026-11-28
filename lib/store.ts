@@ -1,0 +1,97 @@
+import "server-only";
+import { promises as fs } from "fs";
+import path from "path";
+import type { CaseRecord } from "./types";
+
+/**
+ * Case storage.
+ * - Production (Vercel): Upstash Redis via REST (UPSTASH_REDIS_REST_URL/TOKEN or the
+ *   KV_REST_API_URL/TOKEN names the Vercel marketplace integration sets).
+ * - Local dev: a JSON file in .data/ so the app, the mock portal and the Telegram
+ *   bot all see the same cases.
+ */
+
+const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
+const REDIS_TOKEN = process.env.UPSTASH_REDIS_REST_TOKEN || process.env.KV_REST_API_TOKEN;
+const useRedis = Boolean(REDIS_URL && REDIS_TOKEN);
+
+async function redis<T = unknown>(cmd: (string | number)[]): Promise<T> {
+  const res = await fetch(REDIS_URL!, {
+    method: "POST",
+    headers: { Authorization: `Bearer ${REDIS_TOKEN}`, "Content-Type": "application/json" },
+    body: JSON.stringify(cmd),
+    cache: "no-store",
+  });
+  if (!res.ok) throw new Error(`Redis error ${res.status}: ${await res.text()}`);
+  const data = (await res.json()) as { result: T; error?: string };
+  if (data.error) throw new Error(`Redis error: ${data.error}`);
+  return data.result;
+}
+
+// ---------- local file fallback ----------
+const DATA_DIR = path.join(process.cwd(), ".data");
+const DB_FILE = path.join(DATA_DIR, "db.json");
+type Db = { cases: Record<string, CaseRecord> };
+let writeChain: Promise<void> = Promise.resolve();
+
+async function readDb(): Promise<Db> {
+  try {
+    return JSON.parse(await fs.readFile(DB_FILE, "utf8")) as Db;
+  } catch {
+    return { cases: {} };
+  }
+}
+async function writeDb(db: Db) {
+  await fs.mkdir(DATA_DIR, { recursive: true });
+  const tmp = DB_FILE + ".tmp";
+  await fs.writeFile(tmp, JSON.stringify(db, null, 2));
+  await fs.rename(tmp, DB_FILE);
+}
+
+// ---------- public API ----------
+export async function getCase(id: string): Promise<CaseRecord | null> {
+  const key = id.trim().toUpperCase();
+  if (useRedis) {
+    const raw = await redis<string | null>(["GET", `case:${key}`]);
+    return raw ? (JSON.parse(raw) as CaseRecord) : null;
+  }
+  const db = await readDb();
+  return db.cases[key] ?? null;
+}
+
+export async function saveCase(c: CaseRecord): Promise<void> {
+  c.updatedAt = Date.now();
+  if (useRedis) {
+    await redis(["SET", `case:${c.id}`, JSON.stringify(c)]);
+    await redis(["ZADD", "cases", c.createdAt, c.id]);
+    return;
+  }
+  writeChain = writeChain.then(async () => {
+    const db = await readDb();
+    db.cases[c.id] = c;
+    await writeDb(db);
+  });
+  await writeChain;
+}
+
+export async function listCases(limit = 100): Promise<CaseRecord[]> {
+  if (useRedis) {
+    const ids = await redis<string[]>(["ZREVRANGE", "cases", 0, limit - 1]);
+    if (!ids.length) return [];
+    const raws = await redis<(string | null)[]>(["MGET", ...ids.map((i) => `case:${i}`)]);
+    return raws.filter(Boolean).map((r) => JSON.parse(r!) as CaseRecord);
+  }
+  const db = await readDb();
+  return Object.values(db.cases)
+    .sort((a, b) => b.createdAt - a.createdAt)
+    .slice(0, limit);
+}
+
+const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
+export function newCaseId(): string {
+  let s = "";
+  for (let i = 0; i < 6; i++) s += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+  return `BAY-${s}`;
+}
+
+export const storageMode = useRedis ? "redis" : "file";
