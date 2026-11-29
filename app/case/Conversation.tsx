@@ -8,6 +8,7 @@ import { MicButton, Pipeline, StatementCard, Waveform, type TurnTiming, type Voi
 import { Ribbon } from "@/components/Ribbon";
 import { KeyBanner } from "@/components/KeyBanner";
 import { VoiceRecorder } from "@/lib/client/recorder";
+import { silenceNeeded } from "@/lib/endOfTurn";
 import { enqueue, playClips, resetQueue, unlockAudio } from "@/lib/client/player";
 import { ApiError, apiError, reportTrace, streamTurn, transcribePiece } from "@/lib/client/turn";
 import { t } from "@/lib/i18n";
@@ -113,16 +114,22 @@ export default function Conversation() {
     pieces.current = [];
     pieceLangs.current = [];
     const texts: string[] = [];
+    let inFlight = 0; // pieces sent for transcription whose words are not back yet
     const rec = new VoiceRecorder({
       onLevel: setLevel,
       onAutoStop: () => finishRef.current(),
+      // wait longer in silence when the words so far sound unfinished ("Aadhaar card and…")
+      silenceFor: ({ speechMs }) => silenceNeeded(texts.filter(Boolean).join(" "), { speechMs, pieceInFlight: inFlight > 0 }),
       onChunk: (wav, i) => {
-        const p = transcribePiece(wav, langRef.current).then(({ text, lang: l }) => {
-          texts[i] = text;
-          pieceLangs.current[i] = l;
-          setLive(texts.filter(Boolean).join(" "));
-          return text;
-        });
+        inFlight++;
+        const p = transcribePiece(wav, langRef.current)
+          .then(({ text, lang: l }) => {
+            texts[i] = text;
+            pieceLangs.current[i] = l;
+            setLive(texts.filter(Boolean).join(" "));
+            return text;
+          })
+          .finally(() => inFlight--);
         pieces.current[i] = p;
       },
     });

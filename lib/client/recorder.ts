@@ -13,9 +13,16 @@ export interface RecorderOptions {
   onAutoStop?: () => void;
   onChunk?: (wav: Blob, index: number) => void;
   silenceMs?: number; // end the turn after this much silence once speech started
+  /**
+   * Optional: the silence needed to end the turn, asked on every frame. Lets the caller wait
+   * longer when the words so far sound unfinished ("Aadhaar card and…"). Falls back to silenceMs.
+   */
+  silenceFor?: (info: { speechMs: number }) => number;
   maxMs?: number;
   chunkMinMs?: number; // a piece is at least this long
   chunkPauseMs?: number; // …and is cut inside a pause at least this long
+  /** a thinking pause this long cuts a piece even if it is short, so its words are known before the turn ends */
+  quickChunkPauseMs?: number;
 }
 
 export class VoiceRecorder {
@@ -60,6 +67,7 @@ export class VoiceRecorder {
     const maxMs = this.opts.maxMs ?? 90_000;
     const chunkMinMs = this.opts.chunkMinMs ?? 2500;
     const chunkPauseMs = this.opts.chunkPauseMs ?? 220;
+    const quickChunkPauseMs = this.opts.quickChunkPauseMs ?? 600;
     let noise = 0.01;
 
     this.node.onaudioprocess = (e) => {
@@ -80,20 +88,23 @@ export class VoiceRecorder {
       }
       this.opts.onLevel?.(Math.min(1, rms * 12));
 
-      // hand out a piece at a natural pause, so it is transcribed while the person keeps talking
+      const quietFor = now - this.lastVoiceAt;
+      const needSilence = this.heardVoice && this.opts.silenceFor ? this.opts.silenceFor({ speechMs: this.lastVoiceAt - this.firstVoiceAt }) : silenceMs;
+
+      // hand out a piece at a natural pause, so it is transcribed while the person keeps talking;
+      // a longer thinking pause also cuts a short piece, so its last words are known in time
       if (
         this.opts.onChunk &&
         this.pendingVoice &&
-        now - this.lastCutAt > chunkMinMs &&
-        now - this.lastVoiceAt > chunkPauseMs &&
-        now - this.lastVoiceAt < silenceMs
+        quietFor < needSilence &&
+        ((now - this.lastCutAt > chunkMinMs && quietFor > chunkPauseMs) || quietFor > quickChunkPauseMs)
       ) {
         const wav = this.flush();
         if (wav) this.opts.onChunk(wav, this.chunkIndex++);
         this.lastCutAt = now;
       }
 
-      if ((this.heardVoice && now - this.lastVoiceAt > silenceMs) || now - this.startedAt > maxMs) {
+      if ((this.heardVoice && quietFor > needSilence) || now - this.startedAt > maxMs) {
         this.opts.onAutoStop?.();
       }
     };
