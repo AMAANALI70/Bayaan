@@ -21,7 +21,9 @@ async function setWebhook(token: string, base: string) {
     url: `${base.replace(/\/$/, "")}/api/telegram/webhook`,
     allowed_updates: ["message"],
   };
-  if (process.env.TELEGRAM_WEBHOOK_SECRET) body.secret_token = process.env.TELEGRAM_WEBHOOK_SECRET;
+  const { telegramSecret } = await import("./lib/telegramSecret");
+  const secret = await telegramSecret();
+  if (secret) body.secret_token = secret;
 
   const delays = [0, 3_000, 10_000, 30_000, 60_000, 120_000];
   for (const [i, wait] of delays.entries()) {

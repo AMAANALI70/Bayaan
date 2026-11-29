@@ -2,6 +2,8 @@ import { NextResponse } from "next/server";
 import { subscribeTelegram } from "@/lib/caseflow";
 import { getCase } from "@/lib/store";
 import { statusMessage, tgSend } from "@/lib/telegram";
+import { telegramSecret } from "@/lib/telegramSecret";
+import { safeEqual } from "@/lib/security";
 
 export const runtime = "nodejs";
 
@@ -17,8 +19,8 @@ I'll send you a message every time the police update your complaint.
 
 /** Telegram webhook (prod) — local dev uses scripts/telegram-poll.mjs which forwards here. */
 export async function POST(req: Request) {
-  const secret = process.env.TELEGRAM_WEBHOOK_SECRET;
-  if (secret && req.headers.get("x-telegram-bot-api-secret-token") !== secret) {
+  const secret = await telegramSecret();
+  if (secret && !safeEqual(req.headers.get("x-telegram-bot-api-secret-token") ?? "", secret)) {
     return NextResponse.json({ ok: false }, { status: 401 });
   }
   const update = await req.json().catch(() => null);

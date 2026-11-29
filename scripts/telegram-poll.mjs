@@ -2,6 +2,7 @@
 // Next.js webhook route, so the bot works on localhost without a public URL.
 // Usage: npm run bot   (needs TELEGRAM_BOT_TOKEN in .env.local, dev server running)
 import { readFileSync } from "node:fs";
+import { createHash } from "node:crypto";
 
 function loadEnv() {
   try {
@@ -15,6 +16,9 @@ loadEnv();
 
 const token = process.env.TELEGRAM_BOT_TOKEN;
 const target = process.env.LOCAL_WEBHOOK_URL || "http://localhost:3000/api/telegram/webhook";
+// same rule as lib/telegramSecret.ts: secrets with characters Telegram rejects become their SHA-256 hex
+const rawSecret = process.env.TELEGRAM_WEBHOOK_SECRET;
+const secret = !rawSecret ? undefined : /^[A-Za-z0-9_-]{1,256}$/.test(rawSecret) ? rawSecret : createHash("sha256").update(rawSecret).digest("hex");
 if (!token) {
   console.error("TELEGRAM_BOT_TOKEN missing in .env.local");
   process.exit(1);
@@ -43,9 +47,7 @@ for (;;) {
         method: "POST",
         headers: {
           "Content-Type": "application/json",
-          ...(process.env.TELEGRAM_WEBHOOK_SECRET
-            ? { "x-telegram-bot-api-secret-token": process.env.TELEGRAM_WEBHOOK_SECRET }
-            : {}),
+          ...(secret ? { "x-telegram-bot-api-secret-token": secret } : {}),
         },
         body: JSON.stringify(u),
       }).catch((e) => console.error("forward failed:", e.message));
