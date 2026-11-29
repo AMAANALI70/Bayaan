@@ -6,8 +6,8 @@ Built for *India Runs on Voice* (Scaler × Wispr Flow), Civic services track.
 
 ## Try it
 
-- **Live demo:** `https://<render-service>.onrender.com` (free tier: the first load after idle can take ~50 s)
-- **Officer desk PIN** (simulated police side, to register the FIR): **`2468`**
+- **Live demo:** https://bayaan-v46e.onrender.com (free tier: the first load after idle can take ~50 s)
+- **Officer desk PIN on the live demo** (simulated police side, to register the FIR): **`bharat2026`**. Local runs use `2468`.
 - On a phone: open the link in Chrome or Safari, tap **Start speaking**, allow the microphone, and talk.
 
 ## Run it (one command)

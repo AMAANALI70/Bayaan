@@ -159,7 +159,7 @@ export default function OfficerDesk() {
             <ShieldCheck size={20} aria-hidden /> Officer desk
           </h1>
           <p className="mt-1 text-[14px] text-[#64748b]">Complaints contain personal details. Enter the officer PIN to continue.</p>
-          <p className="mt-2 text-[13px] text-[#64748b]">Simulated desk for the demo: the PIN is in the README (default <span className="font-mono">2468</span> unless the server sets its own).</p>
+          <p className="mt-2 text-[13px] text-[#64748b]">Simulated desk for the demo: the PIN is in the README (live demo: <span className="font-mono">bharat2026</span>; local runs: <span className="font-mono">2468</span>).</p>
           <label htmlFor="officer-pin" className="sr-only">
             Officer PIN
           </label>

@@ -34,9 +34,10 @@ services:
         value: "600"
       - key: BAYAAN_DAILY_STT
         value: "8000"
-      # Simulated officer desk: published demo PIN (also in the README) so judges can register the FIR.
+      # Simulated officer desk PIN, set in the Render dashboard (sync: false, so a Blueprint sync never
+      # overwrites it). The live demo's PIN is published in the README so judges can register the FIR.
       - key: PORTAL_OFFICER_PIN
-        value: "2468"
+        sync: false
       # Telegram (optional). Use the webhook here and stop any local `telegram-poll` (one bot, one receiver).
       # After deploy run: node scripts/set-webhook.mjs https://<service>.onrender.com
       - key: TELEGRAM_BOT_TOKEN
