@@ -22,7 +22,7 @@ services:
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
       # simulated officer desk: a published demo PIN so judges can register the FIR (change it in .env)
-      PORTAL_OFFICER_PIN: ${PORTAL_OFFICER_PIN:-2468}
+      PORTAL_OFFICER_PIN: ${PORTAL_OFFICER_PIN:-bharat2026}
       # daily spend caps for the whole server (0 = no limit)
       BAYAAN_DAILY_TURNS: ${BAYAAN_DAILY_TURNS:-600}
       BAYAAN_DAILY_STT: ${BAYAAN_DAILY_STT:-8000}

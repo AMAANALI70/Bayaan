@@ -7,7 +7,7 @@ Built for *India Runs on Voice* (Scaler × Wispr Flow), Civic services track.
 ## Try it
 
 - **Live demo:** https://bayaan-v46e.onrender.com (free tier: the first load after idle can take ~50 s)
-- **Officer desk PIN on the live demo** (simulated police side, to register the FIR): **`bharat2026`**. Local runs use `2468`.
+- **Officer desk PIN** (simulated police side, to register the FIR): **`bharat2026`** (live demo and local runs)
 - On a phone: open the link in Chrome or Safari, tap **Start speaking**, allow the microphone, and talk.
 
 ## Run it (one command)
@@ -16,7 +16,7 @@ Built for *India Runs on Voice* (Scaler × Wispr Flow), Civic services track.
 docker compose up --build
 ```
 
-Open **http://localhost:3000**. The app starts **without any keys**: every page works, and the voice conversation shows a "key not set" message until a key is added. The officer desk PIN is `2468` (set `PORTAL_OFFICER_PIN` to change it).
+Open **http://localhost:3000**. The app starts **without any keys**: every page works, and the voice conversation shows a "key not set" message until a key is added. The officer desk PIN is `bharat2026` (set `PORTAL_OFFICER_PIN` to change it).
 
 To enable speech and the AI, copy `.env.example` to `.env`, set **`SARVAM_API_KEY`** and/or **`GROQ_API_KEY`**, and run `docker compose up --build` again. Complaints are kept in the `bayaan-data` Docker volume.
 
@@ -47,10 +47,10 @@ Where each decision lives: language detection in `lib/language.ts` (nowhere else
 | Place | For | Notes |
 |---|---|---|
 | **Render** (`render.yaml`) | the public demo link | no access code; protected by rate limits + daily caps; set Upstash; Telegram uses the webhook |
-| **Docker** (`docker compose up`) | judges running it locally | starts without keys; officer PIN `2468` |
+| **Docker** (`docker compose up`) | judges running it locally | starts without keys; officer PIN `bharat2026` |
 | **Local + Cloudflare tunnel** (`npm run tunnel`) | private phone testing | refuses to start without `BAYAAN_ACCESS_CODE` |
 
-One Telegram bot can deliver to only one place: the **webhook** (`node scripts/set-webhook.mjs <url>`) for Render, or **polling** (`node scripts/telegram-poll.mjs`) for local runs. Never both at once; re-run `set-webhook` when you switch.
+One Telegram bot can deliver to only one place: the **webhook** for Render, or **polling** (`node scripts/telegram-poll.mjs`) for local runs. Never both at once. The deployed server registers its own webhook every time it starts (`instrumentation.ts`, whenever `TELEGRAM_BOT_TOKEN` is set and `NEXT_PUBLIC_APP_URL` is `https://…`), and `/api/health` shows `telegramWebhook: true` once Telegram accepted it. Local polling removes that webhook, so the next Render start (or `node scripts/set-webhook.mjs <url>`) takes the bot back. Set `TELEGRAM_AUTO_WEBHOOK=off` to disable the automatic step.
 
 ## Keys and settings (all optional to start)
 
@@ -59,7 +59,7 @@ One Telegram bot can deliver to only one place: the **webhook** (`node scripts/s
 | `SARVAM_API_KEY` | Speech-to-text with language detection, voices, translation, backup LLM |
 | `GROQ_API_KEY` | Main LLM and the Whisper speech-to-text fallback |
 | `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Status updates on Telegram (create a bot with @BotFather) |
-| `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk (demo default `2468`). In production a blank PIN keeps the desk locked |
+| `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk (demo PIN `bharat2026`). In production a blank PIN keeps the desk locked |
 | `BAYAAN_DAILY_TURNS`, `BAYAAN_DAILY_STT` | Daily caps for the whole server (default 600 turns, 8000 speech pieces; `0` = no limit). 600 fits Groq's free tier (~1,000 requests a day, 8,000 tokens a minute, roughly 3 turns a minute); for a busy public demo use Groq's pay-as-you-go tier |
 | `BAYAAN_ACCESS_CODE` | Leave **empty** for the public demo. Only for private tunnels |
 | `UPSTASH_REDIS_REST_URL/TOKEN` | Shared storage and shared limits (required on Render: it has no disk) |
@@ -74,7 +74,7 @@ One Telegram bot can deliver to only one place: the **webhook** (`node scripts/s
 
 ## Deploy on Render (free)
 
-`render.yaml` is a Render Blueprint: Render dashboard → New → Blueprint → this repo, then fill in the keys. Set the Upstash Redis values (no disk on the free plan), set `NEXT_PUBLIC_APP_URL` to the `onrender.com` address once it is known and redeploy, then run `node scripts/set-webhook.mjs https://<service>.onrender.com` for Telegram.
+`render.yaml` is a Render Blueprint: Render dashboard → New → Blueprint → this repo, then fill in the keys. Set the Upstash Redis values (no disk on the free plan), set `NEXT_PUBLIC_APP_URL` to the `onrender.com` address once it is known and redeploy. The Telegram webhook then registers itself on startup.
 
 Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs out of credits it is skipped automatically: speech-to-text falls back to Groq Whisper, and voice to the device's own speech.
 

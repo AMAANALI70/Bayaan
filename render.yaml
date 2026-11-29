@@ -39,7 +39,7 @@ services:
       - key: PORTAL_OFFICER_PIN
         sync: false
       # Telegram (optional). Use the webhook here and stop any local `telegram-poll` (one bot, one receiver).
-      # After deploy run: node scripts/set-webhook.mjs https://<service>.onrender.com
+      # The server registers the webhook itself on startup (instrumentation.ts) once NEXT_PUBLIC_APP_URL is https.
       - key: TELEGRAM_BOT_TOKEN
         sync: false
       - key: NEXT_PUBLIC_TELEGRAM_BOT_USERNAME
