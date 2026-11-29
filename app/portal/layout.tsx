@@ -43,7 +43,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
             <span>
               <span className="block text-[11px] uppercase tracking-[0.14em] text-[#c8a44d]">Department of Home · Demo State</span>
               <span className="block text-[21px] font-bold leading-tight">Nagrik e-FIR Seva</span>
-              <span className="block text-[12px] text-white/70">Online police complaint system</span>
+              <span className="block text-[12px] text-white/70">Police officers&apos; portal · electronic complaints</span>
             </span>
           </Link>
           <span className="rounded border border-[#facc15]/60 px-2.5 py-1 text-[11px] font-semibold uppercase tracking-wider text-[#facc15]">
