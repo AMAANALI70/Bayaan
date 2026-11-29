@@ -4,7 +4,7 @@ import { candidateSections, isKnownSection } from "./legal";
 import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN } from "./prompts";
 import { speechToText, textToSpeech, translate, translateFields } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
-import { isMixed, langFromText, speechLang } from "./language";
+import { isMixed, langFromText, speechLang, stickyLang } from "./language";
 import { getCase, newCaseId, saveCase } from "./store";
 import { notifyCase } from "./telegram";
 import { markCaseStage } from "./trace";
@@ -105,7 +105,7 @@ export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: 
   const userText = heard.text;
   if (userText) {
     // language and code-mixing are detected from what was said (lib/language.ts), never picked
-    c.lang = heard.lang ?? langFromText(userText, c.lang);
+    c.lang = stickyLang(heard.lang ?? langFromText(userText, c.lang), c.lang, userText, c.turns.some((t) => t.role === "user"));
     c.mixed = isMixed(userText);
   }
   const tHeard = Date.now();

@@ -5,7 +5,8 @@ import { kvIncr } from "./store";
  * Daily budget for the whole server, on top of the per-IP rate limits in lib/security.ts.
  * Per-IP limits stop one heavy user; this stops many users (or a script with rotating IPs)
  * from spending all the Sarvam / Groq credits in one day.
- *   BAYAAN_DAILY_TURNS  conversation turns, drafts, corrections, voiced lines   (default 1500, 0 = no limit)
+ *   BAYAAN_DAILY_TURNS  conversation turns, drafts, corrections, voiced lines   (default 600, 0 = no limit)
+ *                       600 keeps inside Groq's free tier (~1,000 requests a day, 8,000 tokens a minute)
  *   BAYAAN_DAILY_STT    speech-to-text pieces                                 (default 8000, 0 = no limit)
  * The counter lives in Upstash Redis when configured (shared, survives restarts), else in memory.
  */
@@ -13,7 +14,7 @@ export type BudgetKind = "turn" | "stt";
 
 const limit = (kind: BudgetKind) => {
   const raw = kind === "turn" ? process.env.BAYAAN_DAILY_TURNS : process.env.BAYAAN_DAILY_STT;
-  const n = Number(raw ?? (kind === "turn" ? 1500 : 8000));
+  const n = Number(raw ?? (kind === "turn" ? 600 : 8000));
   return Number.isFinite(n) ? n : 0;
 };
 

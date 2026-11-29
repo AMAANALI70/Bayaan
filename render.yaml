@@ -31,7 +31,7 @@ services:
       # The public demo has NO access code (judges only get the link). It is protected instead by
       # per-IP rate limits and these daily caps for the whole server (0 = no limit).
       - key: BAYAAN_DAILY_TURNS
-        value: "1500"
+        value: "600"
       - key: BAYAAN_DAILY_STT
         value: "8000"
       # Simulated officer desk: published demo PIN (also in the README) so judges can register the FIR.

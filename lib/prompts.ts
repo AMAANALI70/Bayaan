@@ -28,7 +28,7 @@ export function replyStyle(c: Pick<CaseRecord, "lang" | "mixed">): string {
   const script = `Always write ${lang} words in ${SCRIPT[c.lang]} script, even if the person typed in English letters (romanised ${lang}); the voice can only read ${lang} in its own script.`;
   const casual = c.lang === "kn" ? "Use everyday spoken Kannada (e.g. ಬಂದ್ರಿ, ಗೊತ್ತಾಯ್ತು), not formal written Kannada." : "Use everyday spoken Hindi, not formal or Sanskritised Hindi.";
   if (c.mixed) {
-    return `The person speaks ${lang} mixed with English words, the way most people talk. Reply in the SAME mix: ${lang} sentence structure, with everyday words in English, especially the ones they used (phone, bike, lock, gold, cash, station, time, number). Do not translate those English words into ${lang}, and do not switch fully to English. English words stay in English letters. ${script} ${casual} Examples of the right style: ${MIX_EXAMPLES[c.lang]}`;
+    return `The person speaks ${lang} mixed with English words, the way most people talk. Reply in the SAME mix on EVERY turn, not only the first: ${lang} sentence structure, with everyday words in English, especially the ones they used (phone, bike, lock, gold, cash, station, time, number, CCTV, police, suspect). Each question should contain at least one such everyday English word where it sounds natural. Do not translate those English words into ${lang}, and do not switch fully to English. English words stay in English letters. ${script} ${casual} Examples of the right style: ${MIX_EXAMPLES[c.lang]}`;
   }
   return `The person is speaking ${lang}. Reply in simple, natural, spoken ${lang}, how a kind local person talks. Keep common words like FIR, police, phone, UPI as they are. ${script} ${casual}`;
 }

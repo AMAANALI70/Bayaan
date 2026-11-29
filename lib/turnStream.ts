@@ -14,7 +14,7 @@ import { cachedTts, speechToText, textToSpeech } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { saveCase } from "./store";
 import { keyStatus } from "./config";
-import { isMixed, langFromText, pickTurnLang, speechLang, styleLabel } from "./language";
+import { isMixed, langFromText, pickTurnLang, speechLang, stickyLang, styleLabel } from "./language";
 import { newTrace, saveTrace } from "./trace";
 import { LANGS, type CaseSlots, type Lang } from "./types";
 
@@ -81,7 +81,9 @@ export async function runTurnStream(
   // ── LANGUAGE: detected from the speech itself (no picker). The reply follows the person's language
   // AND style: Kannada with English words is answered in the same Kannada + English mix.
   const spoken = [...(input.langs ?? []), finalLang];
-  const lang: Lang = input.wav || spoken.some(Boolean) ? pickTurnLang(spoken, userText, c.lang) : langFromText(userText, c.lang);
+  const candidate: Lang = input.wav || spoken.some(Boolean) ? pickTurnLang(spoken, userText, c.lang) : langFromText(userText, c.lang);
+  // a short answer full of names and numbers does not switch an ongoing Kannada/Hindi conversation to English
+  const lang = stickyLang(candidate, c.lang, userText, c.turns.some((t) => t.role === "user"));
   const mixed = isMixed(userText);
   if (userText) {
     c.lang = lang;

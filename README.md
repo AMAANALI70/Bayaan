@@ -60,7 +60,7 @@ One Telegram bot can deliver to only one place: the **webhook** (`node scripts/s
 | `GROQ_API_KEY` | Main LLM and the Whisper speech-to-text fallback |
 | `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Status updates on Telegram (create a bot with @BotFather) |
 | `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk (demo default `2468`). In production a blank PIN keeps the desk locked |
-| `BAYAAN_DAILY_TURNS`, `BAYAAN_DAILY_STT` | Daily caps for the whole server (default 1500 turns, 8000 speech pieces; `0` = no limit) |
+| `BAYAAN_DAILY_TURNS`, `BAYAAN_DAILY_STT` | Daily caps for the whole server (default 600 turns, 8000 speech pieces; `0` = no limit). 600 fits Groq's free tier (~1,000 requests a day, 8,000 tokens a minute, roughly 3 turns a minute); for a busy public demo use Groq's pay-as-you-go tier |
 | `BAYAAN_ACCESS_CODE` | Leave **empty** for the public demo. Only for private tunnels |
 | `UPSTASH_REDIS_REST_URL/TOKEN` | Shared storage and shared limits (required on Render: it has no disk) |
 
@@ -96,7 +96,7 @@ Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs
 3. The LLM streams token by token in a fixed `META / SAY / DATA` format, replying in the person's language and style: as soon as the spoken question (`SAY`) is complete, text-to-speech starts while the structured facts (`DATA`) are still streaming.
 4. Drafting the complaint starts while the last line is still being spoken.
 
-Measured on our test runs: median **1.4 s**, worst **2.2 s** per turn.
+Measured on the production build with real Kannada, Hindi and English speech (18 turns, language auto-detect on): median **1.8 s** until the reply's voice is ready, slowest **2.6 s**, all 18 under 3 s, language right 18/18.
 
 ## Architecture
 

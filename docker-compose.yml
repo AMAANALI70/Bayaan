@@ -24,7 +24,7 @@ services:
       # simulated officer desk: a published demo PIN so judges can register the FIR (change it in .env)
       PORTAL_OFFICER_PIN: ${PORTAL_OFFICER_PIN:-2468}
       # daily spend caps for the whole server (0 = no limit)
-      BAYAAN_DAILY_TURNS: ${BAYAAN_DAILY_TURNS:-1500}
+      BAYAAN_DAILY_TURNS: ${BAYAAN_DAILY_TURNS:-600}
       BAYAAN_DAILY_STT: ${BAYAAN_DAILY_STT:-8000}
       BAYAAN_ACCESS_CODE: ${BAYAAN_ACCESS_CODE:-}
       UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:-}

@@ -77,6 +77,18 @@ export function pickTurnLang(detected: (Lang | null | undefined)[], text: string
 }
 
 /**
+ * Keep the conversation's language when a short answer is mostly English words.
+ * "Honda Activa, black colour, KA 25 EX 4471" inside a Kannada conversation is still Kannada;
+ * a full English sentence (more than 8 words, no Indian script) is a real switch.
+ */
+export function stickyLang(candidate: Lang, previous: Lang, text: string, established: boolean): Lang {
+  if (!established || candidate !== "en" || previous === "en") return candidate;
+  const indic = count(text, KANNADA) + count(text, DEVANAGARI);
+  const words = text.split(/\s+/).filter(Boolean).length;
+  return indic > 0 || words <= 8 ? previous : candidate;
+}
+
+/**
  * Which voice should read this reply? The reply's own script decides, so a Kannada reply with
  * a few English words gets the Kannada voice, and an all-English reply gets the English voice.
  */
