@@ -10,8 +10,8 @@ import {
   mustGet,
 } from "./caseflow";
 import { chatJSON, chatStream, extractJson } from "./llm";
-import { KANNADA_VIA_ENGLISH, MAX_QUESTIONS, canonicalTopic, interviewMessages, interviewStreamMessages, topicAnswered } from "./prompts";
-import { cachedTts, speechToText, spokenKannada, textToSpeech } from "./sarvam";
+import { KANNADA_VIA_ENGLISH, MAX_QUESTIONS, canonicalTopic, interviewMessages, interviewStreamMessages, missingEssentials, nextQuestionMessages, topicAnswered } from "./prompts";
+import { cachedTts, speechToText, spokenKannada, textToSpeech, translate } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { saveCase } from "./store";
 import { keyStatus } from "./config";
@@ -140,7 +140,8 @@ export async function runTurnStream(
   let tTts = 0;
   let replyLang: Lang = lang;
   let decided = false;
-  const blocked: { topics: string[] | null } = { topics: null }; // topics the model tried to repeat; the fallback must avoid them
+  // topics the model tried to repeat (the fallback must avoid them), and a "done" waiting for the facts check
+  const blocked: { topics: string[] | null; wantDone: { urgency?: string } | null } = { topics: null, wantDone: null };
   let replyEn: string | null = null; // the English question, when Kannada wording is made from it
   let replyReady: Promise<void> = Promise.resolve();
   let knDetail = "";
@@ -157,7 +158,15 @@ export async function runTurnStream(
     const sameAsBefore =
       Boolean(say && norm(say)) && c.turns.some((t) => t.role === "assistant" && (norm(t.text).endsWith(norm(say!)) || norm(t.text_en ?? "").endsWith(norm(say!))));
     const repeat = times >= 2 || (times >= 1 && topicAnswered(topic, c.slots)) || sameAsBefore;
-    const stop = Boolean(meta?.done) || wantsFinish || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
+    const forcedStop = wantsFinish || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
+    const modelDone = Boolean(meta?.done) || !say || say === "-";
+    const stop = forcedStop || modelDone;
+    // The model wants to finish: first check the required facts once this turn's DATA is in (below).
+    // The "done" line is a cached voice, so waiting for DATA costs only the rest of the stream.
+    if (modelDone && !forcedStop && !secondTry) {
+      blocked.wantDone = { urgency: meta?.urgency };
+      return;
+    }
     // A repeat with questions left: ask the model once more for a DIFFERENT question (fallback call
     // below) instead of ending the interview — ending here once stopped before the items were asked.
     if (repeat && !stop && !secondTry) {
@@ -192,7 +201,7 @@ export async function runTurnStream(
   };
 
   const tryEarly = () => {
-    if (decided || blocked.topics) return;
+    if (decided || blocked.topics || blocked.wantDone) return;
     const lines = buf.split("\n");
     const sayIdx = lines.findIndex((l) => l.trimStart().startsWith("SAY"));
     if (sayIdx < 0 || lines.length <= sayIdx + 1) return; // SAY line not finished yet
@@ -216,7 +225,7 @@ export async function runTurnStream(
   } catch (e) {
     console.warn("[turn] stream failed:", (e as Error).message);
   }
-  if (!decided && !blocked.topics && buf.includes("SAY")) {
+  if (!decided && !blocked.topics && !blocked.wantDone && buf.includes("SAY")) {
     buf += "\n";
     tryEarly();
   }
@@ -234,9 +243,46 @@ export async function runTurnStream(
     }
   }
 
-  // Fallback: the stream broke or the format was not followed → one plain JSON call
+  // The model wanted to finish: only if every required fact is known (or was already asked about)
+  // (also when a repeat is being replaced: the replacement must go after a missing fact, not end the interview)
+  let mustAsk: string[] = [];
+  if (!decided && (blocked.wantDone || blocked.topics)) {
+    const merged = slots ? mergeSlots(c.slots, slots) : c.slots;
+    mustAsk = missingEssentials(merged, asCategory(category, c.category), asked).filter((t) => !blocked.topics?.includes(t));
+    if (blocked.wantDone && slots && !mustAsk.length) decide({ urgency: blocked.wantDone.urgency, done: true }, null, true);
+  }
+
+  // The stream already brought this turn's facts, only its question has to be replaced (a repeat, or
+  // "done" while a required fact is missing): one SMALL question-only call on the fast model
+  if (!decided && slots && (blocked.topics || mustAsk.length)) {
+    tr.stages.guards = {
+      status: "done",
+      detail: mustAsk.length ? `not done yet · still missing ${mustAsk.join(", ")}` : `repeat of ${blocked.topics!.join(", ")} · asked for another question`,
+    };
+    try {
+      const merged = { ...c, slots: mergeSlots(c.slots, slots), askedTopics: asked };
+      const { data } = await chatJSON<{ next_question_en: string | null; question_topic?: string | null; done: boolean }>(
+        nextQuestionMessages(merged, userText, blocked.topics ?? [], mustAsk),
+        { prefer: "small", maxTokens: 400, temperature: 0.2 }
+      );
+      let q = data.next_question_en;
+      if (q && lang === "hi") q = await translate(q, "en", "hi").catch(() => q); // Kannada is reworded in decide()
+      decide({ urgency, done: data.done && !mustAsk.length, topic: data.question_topic ?? undefined }, q, true);
+    } catch (e) {
+      console.warn("[turn] replacement question failed:", (e as Error).message);
+    }
+  }
+
+  // Fallback: the stream broke or the format was not followed (or the small call failed) → one plain JSON call
   if (!decided || !slots) {
-    tr.stages.guards = { status: "done", detail: blocked.topics ? `repeat of ${blocked.topics.join(", ")} · asked for another question` : "format fallback used" };
+    tr.stages.guards = {
+      status: "done",
+      detail: mustAsk.length
+        ? `not done yet · still missing ${mustAsk.join(", ")}`
+        : blocked.topics
+          ? `repeat of ${blocked.topics.join(", ")} · asked for another question`
+          : "format fallback used",
+    };
     const { data, provider: p } = await chatJSON<{
       slots: Partial<CaseSlots>;
       category: string;
@@ -245,7 +291,7 @@ export async function runTurnStream(
       next_question_local?: string | null;
       question_topic?: string | null;
       done: boolean;
-    }>(interviewMessages(c, userText, blocked.topics ?? []));
+    }>(interviewMessages(c, userText, blocked.topics ?? [], mustAsk));
     provider = provider || p;
     slots = data.slots;
     category = data.category;

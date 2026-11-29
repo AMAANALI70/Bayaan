@@ -1,6 +1,29 @@
 import type { CaseRecord } from "./types";
 
-export const MAX_QUESTIONS = 5;
+/** Safety cap only: the interview normally ends when the required facts are in (missingEssentials). */
+export const MAX_QUESTIONS = 10;
+
+const THEFT_LIKE = ["theft", "snatching", "robbery", "burglary"];
+const MONEY_LIKE = ["cyber_fraud", "cheating"];
+const HURT_LIKE = ["assault", "domestic_violence"];
+
+/**
+ * Required facts a police complaint needs, as question topics, that are still unknown AND have not
+ * been asked yet. Something asked once and still empty counts as "the person does not know".
+ */
+export function missingEssentials(slots: CaseRecord["slots"], category: string, askedTopics: string[] = []): string[] {
+  const has = (v?: string) => Boolean(v && v.trim());
+  const need: [string, boolean][] = [
+    ["what", has(slots.incident_type) || has(slots.narrative)],
+    ["when", has(slots.date_time)],
+    ["where", has(slots.location)],
+  ];
+  if (category !== "missing_person") need.push(["accused", has(slots.accused_description) || slots.accused_known === true]);
+  if (THEFT_LIKE.includes(category)) need.push(["items", (slots.property_lost ?? []).some((p) => has(p.item))]);
+  if (MONEY_LIKE.includes(category)) need.push(["financial", has(slots.financial_loss?.amount)]);
+  if (HURT_LIKE.includes(category)) need.push(["injuries", has(slots.injuries)]);
+  return need.filter(([topic, known]) => !known && !askedTopics.includes(topic)).map(([topic]) => topic);
+}
 
 export const LANG_NAME: Record<CaseRecord["lang"], string> = {
   hi: "Hindi (Devanagari script)",
@@ -81,7 +104,7 @@ export function answeredTopics(slots: CaseRecord["slots"]): string[] {
 export const CATEGORIES =
   "theft | snatching | robbery | burglary | assault | threat | cyber_fraud | cheating | harassment_women | stalking | domestic_violence | property_damage | trespass | missing_person | kidnapping | other";
 
-export function interviewMessages(c: CaseRecord, latestEn: string, avoidTopics: string[] = []) {
+export function interviewMessages(c: CaseRecord, latestEn: string, avoidTopics: string[] = [], mustAsk: string[] = []) {
   const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking.
 The person may be scared, upset, or not very literate. Be calm, warm and brief.
 
@@ -98,7 +121,7 @@ Your job each turn:
    - witnesses or evidence (CCTV, screenshots, photos)
    - finally: the complainant's full name (ask this last, only once)
    Skip anything already known or that the person said they don't know. Do not ask for phone number or address (collected on screen).
-4. Set "done": true when the essential facts (what, when, where, who/description, loss) are reasonably covered, OR questions_asked >= ${MAX_QUESTIONS}, OR the person says they don't know more / wants to finish. When done, next_question_en must be null.
+4. Set "done": true ONLY when all required facts are known or the person said they do not know them (what, when, where, who/description, and the loss: items for theft-type cases, amount for fraud, injuries for assault), OR questions_asked >= ${MAX_QUESTIONS}, OR the person says they don't know more / wants to finish. When done, next_question_en must be null.
 5. "ack_en": ONLY when questions_asked is 0, a very short empathetic acknowledgement (max 10 words), e.g. "I'm sorry this happened." After that, use a 1–3 word neutral acknowledgement like "Okay." / "Got it." or "" — never repeat sympathy lines.
 Do not repeat a question the person already answered. If they skipped it, you may ask it once more in different words; after that treat it as unknown.
 If urgency is immediate_danger: set done true and ack_en must tell them to call 112 immediately.
@@ -132,12 +155,36 @@ Topics already answered (do NOT ask these, and do not ask about anything in the 
     avoidTopics.length
       ? `\nDo NOT ask about ${JSON.stringify(avoidTopics)} now (already asked enough). Ask about a DIFFERENT missing detail (items/value, the accused, injuries, witnesses/CCTV, name), or set done true if nothing important is missing.`
       : ""
+  }${
+    mustAsk.length
+      ? `\nThese REQUIRED details are still missing: ${JSON.stringify(mustAsk)}. done must be false: ask ONE short question about "${mustAsk[0]}" (question_topic "${mustAsk[0]}").`
+      : ""
   }
 Conversation so far:
 ${history || "(none)"}
 
 PERSON's latest message: """${latestEn}"""`;
 
+  return [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: user },
+  ];
+}
+
+/**
+ * Small, fast prompt for ONE replacement question, used when the streamed turn already brought the
+ * facts but its question was a repeat, or it wanted to finish while a required fact is still missing.
+ */
+export function nextQuestionMessages(c: CaseRecord, latest: string, avoidTopics: string[], mustAsk: string[]) {
+  const system = `You choose the next question in a police-complaint interview (India). Ask ONE short, simple, spoken question in English (max 12 words) about a missing detail.
+Never ask about something already answered, said in the latest message, or that the person said they do not know.
+Return ONLY JSON: {"next_question_en": string | null, "question_topic": "what" | "when" | "where" | "accused" | "items" | "financial" | "injuries" | "witnesses" | "evidence" | "name", "done": boolean}`;
+  const user = `Facts so far: ${JSON.stringify(c.slots)}
+Category: ${c.category}
+Topics already asked: ${JSON.stringify(c.askedTopics ?? [])}
+${avoidTopics.length ? `Do NOT ask about: ${JSON.stringify(avoidTopics)}.` : ""}
+${mustAsk.length ? `REQUIRED and still missing: ${JSON.stringify(mustAsk)}. done must be false; ask about "${mustAsk[0]}".` : `If nothing important is missing, done = true and next_question_en = null.`}
+Latest message from the person: """${latest}"""`;
   return [
     { role: "system" as const, content: system },
     { role: "user" as const, content: user },
@@ -260,7 +307,7 @@ ${style}
 Each turn:
 1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
 2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words), in the reply style above. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Never ask about anything the person has already told you, INCLUDING what they just said in this message (if they just gave the value, do not ask the value), and never ask again about something they said they do not know (e.g. "IMEI ನನಗೆ ಗೊತ್ತಿಲ್ಲ" means do not ask the IMEI). Never ask a topic listed as "already answered". A topic may be re-asked once (in different words) only if the person skipped it. If nothing important is missing, set done = true instead of inventing a question.
-3. done = true when what/when/where/who-or-description/loss are reasonably covered, or questions_asked >= ${MAX_QUESTIONS}, or the person says they know nothing more. If urgency is immediate_danger, done = true.
+3. done = true ONLY when ALL required facts are known or the person said they do not know them: what happened, when, where, who did it (known person or a description), and the loss (each item taken for theft/snatching/robbery/burglary; the amount for fraud/cheating; injuries for assault). Keep asking, one question per turn, until then. Also done = true if questions_asked >= ${MAX_QUESTIONS}, if the person says that is all, or if urgency is immediate_danger.
 4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far, naming every item, card and document (never "several cards" or "some documents"). Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
 
 Write EXACTLY three lines and nothing else:
