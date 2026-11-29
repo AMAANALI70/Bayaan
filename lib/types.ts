@@ -126,6 +126,7 @@ export interface CaseRecord {
   slots: CaseSlots;
   turns: Turn[];
   questionsAsked: number;
+  askedTopics?: string[];
   interviewDone: boolean;
   draft?: Draft;
   status: CaseStatus;

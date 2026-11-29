@@ -95,3 +95,22 @@ export function newCaseId(): string {
 }
 
 export const storageMode = useRedis ? "redis" : "file";
+
+// ---------- small key-value (traces for the pipeline dashboard) ----------
+const mem = (globalThis as unknown as { __bayaanKv?: Map<string, string> }).__bayaanKv ?? new Map<string, string>();
+(globalThis as unknown as { __bayaanKv?: Map<string, string> }).__bayaanKv = mem;
+
+export async function kvSet(key: string, value: unknown, ttlSeconds = 3600): Promise<void> {
+  const raw = JSON.stringify(value);
+  mem.set(key, raw);
+  if (useRedis) await redis(["SET", `kv:${key}`, raw, "EX", ttlSeconds]).catch(() => {});
+}
+
+export async function kvGet<T>(key: string): Promise<T | null> {
+  if (useRedis) {
+    const raw = await redis<string | null>(["GET", `kv:${key}`]).catch(() => null);
+    if (raw) return JSON.parse(raw) as T;
+  }
+  const raw = mem.get(key);
+  return raw ? (JSON.parse(raw) as T) : null;
+}

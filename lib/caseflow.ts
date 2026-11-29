@@ -1,0 +1,353 @@
+import "server-only";
+import { chatJSON } from "./llm";
+import { candidateSections, isKnownSection } from "./legal";
+import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN } from "./prompts";
+import { speechToText, textToSpeech, translate, translateFields } from "./sarvam";
+import { sarvamAvailable } from "./sarvamStatus";
+import { getCase, newCaseId, saveCase } from "./store";
+import { notifyCase } from "./telegram";
+import { markCaseStage } from "./trace";
+import type { CaseRecord, CaseSlots, CaseStatus, Category, Draft, Lang, Urgency } from "./types";
+
+export const CATS: Category[] = [
+  "theft", "snatching", "robbery", "burglary", "assault", "threat", "cyber_fraud", "cheating",
+  "harassment_women", "stalking", "domestic_violence", "property_damage", "trespass",
+  "missing_person", "kidnapping", "other",
+];
+export const asCategory = (c: unknown, fallback: Category): Category =>
+  CATS.includes(c as Category) ? (c as Category) : fallback;
+export const asUrgency = (u: unknown): Urgency =>
+  u === "immediate_danger" || u === "urgent" ? u : "normal";
+
+export const ACK: Record<Lang, { sorry: string; ok: string; thanks: string }> = {
+  en: { sorry: "I'm sorry this happened to you.", ok: "Okay.", thanks: "Thank you." },
+  hi: { sorry: "मुझे बहुत अफ़सोस है कि आपके साथ ऐसा हुआ।", ok: "ठीक है।", thanks: "धन्यवाद।" },
+  kn: { sorry: "ನಿಮಗೆ ಹೀಗಾಗಿದ್ದಕ್ಕೆ ತುಂಬಾ ಬೇಸರವಾಗಿದೆ.", ok: "ಸರಿ.", thanks: "ಧನ್ಯವಾದಗಳು." },
+};
+
+/** "That's all" in Hindi / Hinglish / Kannada / English → stop asking. */
+export const FINISH_RE =
+  /^(bas|bus|bas itna( hi)?|itna hi|बस|बस इतना( ही)?|इतना ही|और कुछ नहीं|aur kuch nahi|that'?s (all|it)|nothing (else|more)|no more|done|i don'?t know (anything )?more|ಅಷ್ಟೇ|ಇಷ್ಟೇ|ಬೇರೆ ಏನೂ ಇಲ್ಲ|ಮುಗಿಯಿತು)[\s.!।]*$/i;
+
+export const FIXED: Record<"hi" | "kn", { done: string; danger: string; unclear: string }> = {
+  hi: {
+    done: "मुझे ज़रूरी जानकारी मिल गई है। अब मैं आपकी शिकायत लिख रहा हूँ।",
+    danger: "अगर आप अभी खतरे में हैं, तो तुरंत 112 पर कॉल करें। मैं आपकी शिकायत तैयार कर रहा हूँ।",
+    unclear: "माफ़ कीजिए, मैं ठीक से सुन नहीं पाया। कृपया फिर से बोलिए।",
+  },
+  kn: {
+    done: "ನನಗೆ ಬೇಕಾದ ಮಾಹಿತಿ ಸಿಕ್ಕಿದೆ. ಈಗ ನಿಮ್ಮ ದೂರನ್ನು ಬರೆಯುತ್ತಿದ್ದೇನೆ.",
+    danger: "ನೀವು ಈಗ ಅಪಾಯದಲ್ಲಿದ್ದರೆ, ತಕ್ಷಣ 112ಗೆ ಕರೆ ಮಾಡಿ. ನಾನು ನಿಮ್ಮ ದೂರನ್ನು ಸಿದ್ಧಪಡಿಸುತ್ತಿದ್ದೇನೆ.",
+    unclear: "ಕ್ಷಮಿಸಿ, ನನಗೆ ಸರಿಯಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಹೇಳಿ.",
+  },
+};
+
+export async function createCase(lang: Lang): Promise<CaseRecord> {
+  const now = Date.now();
+  const c: CaseRecord = {
+    id: newCaseId(),
+    createdAt: now,
+    updatedAt: now,
+    lang,
+    category: "other",
+    urgency: "normal",
+    slots: {},
+    turns: [],
+    questionsAsked: 0,
+    interviewDone: false,
+    status: "DRAFT",
+    history: [{ status: "DRAFT", at: now }],
+    telegramChats: [],
+  };
+  await saveCase(c);
+  return c;
+}
+
+export async function mustGet(id: string) {
+  const c = await getCase(id);
+  if (!c) throw new Error(`Case ${id} not found`);
+  return c;
+}
+
+export function mergeSlots(prev: CaseSlots, next: Partial<CaseSlots> | undefined): CaseSlots {
+  if (!next) return prev;
+  const out: CaseSlots = { ...prev };
+  for (const [k, v] of Object.entries(next)) {
+    if (v === undefined || v === null) continue;
+    if (typeof v === "string" && !v.trim()) continue;
+    if (Array.isArray(v) && v.length === 0) continue;
+    if (typeof v === "object" && !Array.isArray(v) && Object.values(v).every((x) => !x)) continue;
+    (out as Record<string, unknown>)[k] = v;
+  }
+  return out;
+}
+
+export interface TurnResult {
+  caseId: string;
+  userText: string;
+  assistantText: string;
+  audio: string[];
+  done: boolean;
+  urgency: Urgency;
+  category: Category;
+  provider?: string;
+  slots?: CaseSlots;
+  /** per-stage timings for the pipeline strip (ms) */
+  timing?: { heard: number; understood: number; spoken: number };
+}
+
+/** One conversational turn: (audio | text) → transcript → LLM → spoken reply. */
+export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: string }): Promise<TurnResult> {
+  const c = await mustGet(caseId);
+  const t0 = Date.now();
+  const userText = input.wav ? await speechToText(input.wav, c.lang) : (input.text ?? "").trim();
+  const tHeard = Date.now();
+  if (!userText) {
+    const msg = c.lang === "en" ? "Sorry, I couldn't hear that clearly. Please say it again." : FIXED[c.lang].unclear;
+    return { caseId, userText: "", assistantText: msg, audio: await safeTts(msg, c.lang), done: false, urgency: c.urgency, category: c.category, slots: c.slots };
+  }
+  // With Sarvam: translate to English for the LLM (best Kannada quality).
+  // Without Sarvam: the LLM reads the original language directly (saves a round trip).
+  const useSarvam = sarvamAvailable() && c.lang !== "en";
+  const userEn = useSarvam ? await translate(userText, c.lang, "en").catch(() => userText) : userText;
+  c.turns.push({ role: "user", text: userText, text_en: userEn, at: Date.now() });
+
+  const { data, provider } = await chatJSON<{
+    slots: Partial<CaseSlots>;
+    category: string;
+    urgency: string;
+    ack_en: string;
+    next_question_en: string | null;
+    ack_local?: string;
+    next_question_local?: string | null;
+    question_topic?: string | null;
+    done: boolean;
+  }>(interviewMessages(c, userEn));
+
+  c.slots = mergeSlots(c.slots, data.slots);
+  c.category = asCategory(data.category, c.category);
+  c.urgency = asUrgency(data.urgency);
+  // a topic may be asked twice (the person may have answered something else the first time), never three times
+  const asked = [...(c.askedTopics ?? [])];
+  const timesAsked = (t?: string | null) => (t ? asked.filter((x) => x === t).length : 0);
+  const repeatTopic = timesAsked(data.question_topic) >= 2;
+  const wantsToFinish = FINISH_RE.test(userText.trim()) || FINISH_RE.test(userEn.trim());
+  const done =
+    wantsToFinish ||
+    repeatTopic || // model ran out of new questions → stop instead of nagging
+    Boolean(data.done) ||
+    !data.next_question_en ||
+    c.questionsAsked >= MAX_QUESTIONS ||
+    c.urgency === "immediate_danger";
+
+  // Acknowledgements are fixed, checked phrases (LLM sympathy lines in Kannada were unreliable).
+  const first = c.questionsAsked === 0;
+  const ack = ACK[c.lang][first ? "sorry" : "ok"];
+  let replyEn: string;
+  let reply: string;
+  if (c.urgency === "immediate_danger") {
+    replyEn = "If you are in danger right now, please call 112 immediately. I am preparing your complaint.";
+    reply = c.lang === "en" ? replyEn : FIXED[c.lang].danger;
+  } else if (done) {
+    replyEn = `${ACK.en[first ? "sorry" : "thanks"]} I have what I need. I am now writing your complaint.`;
+    reply = c.lang === "en" ? replyEn : `${ACK[c.lang][first ? "sorry" : "thanks"]} ${FIXED[c.lang].done}`;
+  } else {
+    replyEn = `${ACK.en[first ? "sorry" : "ok"]} ${data.next_question_en}`;
+    c.questionsAsked += 1;
+    if (data.question_topic) asked.push(data.question_topic);
+    c.askedTopics = asked;
+    if (c.lang === "en") reply = replyEn;
+    else if (!useSarvam && data.next_question_local) reply = `${ack} ${data.next_question_local}`;
+    else reply = `${ack} ${await localize(data.next_question_en!, c.lang)}`;
+  }
+  c.turns.push({ role: "assistant", text: reply, text_en: replyEn, at: Date.now() });
+  c.interviewDone = done;
+  await saveCase(c);
+  const tUnderstood = Date.now();
+  const audio = await safeTts(reply, c.lang);
+  const timing = { heard: tHeard - t0, understood: tUnderstood - tHeard, spoken: Date.now() - tUnderstood };
+
+  return { caseId, userText, assistantText: reply, audio, done, urgency: c.urgency, category: c.category, provider, slots: c.slots, timing };
+}
+
+async function localize(en: string, lang: Lang) {
+  if (lang === "en") return en;
+  try {
+    return await translate(en, "en", lang);
+  } catch {
+    return en;
+  }
+}
+
+export async function safeTts(text: string, lang: Lang): Promise<string[]> {
+  try {
+    return await textToSpeech(text, lang);
+  } catch (e) {
+    console.error("TTS failed", e);
+    return [];
+  }
+}
+
+const CITIES: [RegExp, string][] = [
+  [/bengaluru|bangalore/i, "Bengaluru City"],
+  [/hubballi|hubli|dharwad/i, "Hubballi-Dharwad"],
+  [/mysuru|mysore/i, "Mysuru City"],
+  [/belagavi|belgaum/i, "Belagavi"],
+  [/mangaluru|mangalore/i, "Mangaluru City"],
+  [/delhi/i, "New Delhi"],
+  [/mumbai|bombay/i, "Mumbai"],
+  [/pune/i, "Pune City"],
+  [/hyderabad/i, "Hyderabad"],
+  [/chennai/i, "Chennai"],
+  [/kolkata/i, "Kolkata"],
+  [/lucknow/i, "Lucknow"],
+  [/patna/i, "Patna"],
+  [/jaipur/i, "Jaipur"],
+];
+
+export function assignStation(location = ""): { station: string; district: string } {
+  const district = CITIES.find(([re]) => re.test(location))?.[1] ?? "Demo District";
+  // We don't guess a specific station name; the letter is addressed to the station with jurisdiction.
+  const station = district === "Demo District" ? "Jurisdictional Police Station" : `Jurisdictional Police Station, ${district}`;
+  return { station, district };
+}
+
+export async function buildDraft(caseId: string): Promise<CaseRecord> {
+  const c = await mustGet(caseId);
+  const tDraft = Date.now();
+  await markCaseStage(caseId, "draft", { status: "live", detail: "writing the complaint" });
+  const text = [c.slots.incident_type, c.slots.narrative, ...c.turns.map((t) => t.text_en ?? "")].join(" ");
+  const candidates = candidateSections(c.category, text);
+  const { station } = assignStation(c.slots.location);
+  const date = new Date().toLocaleDateString("en-IN", { day: "2-digit", month: "long", year: "numeric", timeZone: "Asia/Kolkata" });
+
+  const { data } = await chatJSON<{
+    subject_en: string;
+    body_en: string;
+    summary_en: string;
+    sections: { act: string; section: string; title: string; why: string }[];
+  }>(draftMessages(c, candidates, { station, date }), { temperature: 0.2, maxTokens: 2500 });
+
+  // keep only sections that exist in our verified list
+  const sections = (data.sections ?? [])
+    .map((s) => {
+      const known = isKnownSection(s.act, s.section);
+      return known ? { act: known.act, section: known.section, title: known.title, why: s.why } : null;
+    })
+    .filter(Boolean) as Draft["sections"];
+
+  const rights_en = [...RIGHTS_EN, RIGHTS_SCRIPT_EN];
+  const draft: Draft = {
+    subject_en: data.subject_en,
+    body_en: data.body_en,
+    summary_en: data.summary_en,
+    sections,
+    rights_en,
+    generatedAt: Date.now(),
+  };
+  if (c.lang !== "en") {
+    const local = await translateFields(
+      { subject: draft.subject_en, body: draft.body_en, summary: draft.summary_en },
+      "en",
+      c.lang
+    );
+    // empty string = translation hit a rate limit; the review page retries via /api/draft/translate
+    draft.subject_local = local.subject || undefined;
+    draft.body_local = local.body || undefined;
+    draft.summary_local = local.summary || undefined;
+    draft.rights_local = RIGHTS_LOCAL[c.lang];
+  }
+  c.draft = draft;
+  c.interviewDone = true;
+  await saveCase(c);
+  await markCaseStage(caseId, "draft", { status: "done", ms: Date.now() - tDraft, detail: `${sections.map((x) => x.act + " " + x.section).join(", ") || "no section"}${c.lang !== "en" ? " · bilingual" : ""}` });
+  return c;
+}
+
+/** Fill in any local-language fields the draft step couldn't translate (rate limits). */
+export async function ensureLocal(caseId: string): Promise<CaseRecord> {
+  const c = await mustGet(caseId);
+  const d = c.draft;
+  if (!d || c.lang === "en") return c;
+  const missing: Partial<Record<"subject" | "body" | "summary", string>> = {};
+  if (!d.subject_local) missing.subject = d.subject_en;
+  if (!d.body_local) missing.body = d.body_en;
+  if (!d.summary_local) missing.summary = d.summary_en;
+  if (!Object.keys(missing).length) return c;
+  const local = await translateFields(missing as Record<string, string>, "en", c.lang);
+  if (local.subject) d.subject_local = local.subject;
+  if (local.body) d.body_local = local.body;
+  if (local.summary) d.summary_local = local.summary;
+  await saveCase(c);
+  return c;
+}
+
+/** Spoken correction on the review screen → patch slots → redraft. */
+export async function applyCorrection(caseId: string, input: { wav?: Uint8Array; text?: string }) {
+  const c = await mustGet(caseId);
+  const said = input.wav ? await speechToText(input.wav, c.lang) : (input.text ?? "").trim();
+  if (!said) throw new Error("Could not hear the correction");
+  const saidEn = await translate(said, c.lang, "en");
+  const { data } = await chatJSON<{ slots: CaseSlots; category: string; ack_en: string }>(correctionMessages(c, saidEn));
+  c.slots = mergeSlots(c.slots, data.slots);
+  c.category = asCategory(data.category, c.category);
+  c.turns.push({ role: "user", text: said, text_en: saidEn, at: Date.now() });
+  await saveCase(c);
+  const updated = await buildDraft(caseId);
+  const ack = await localize(data.ack_en || "Updated.", c.lang);
+  return { case: updated, said, ack, audio: await safeTts(ack, c.lang) };
+}
+
+export async function updateContact(caseId: string, contact: { name?: string; phone?: string; address?: string }) {
+  const c = await mustGet(caseId);
+  if (contact.name) c.slots.complainant_name = contact.name.slice(0, 80);
+  if (contact.phone) c.slots.complainant_phone = contact.phone.slice(0, 20);
+  if (contact.address) c.slots.complainant_address = contact.address.slice(0, 200);
+  await saveCase(c);
+  return c;
+}
+
+function ackNo() {
+  const d = new Date();
+  const ymd = `${d.getFullYear()}${String(d.getMonth() + 1).padStart(2, "0")}${String(d.getDate()).padStart(2, "0")}`;
+  return `EFIR-${ymd}-${Math.floor(100000 + Math.random() * 900000)}`;
+}
+
+/** Simulated e-FIR portal intake. */
+export async function fileToPortal(caseId: string) {
+  const c = await mustGet(caseId);
+  if (!c.draft) throw new Error("Draft not ready");
+  if (c.portal) return c; // idempotent
+  const { station, district } = assignStation(c.slots.location);
+  c.portal = { ackNo: ackNo(), receivedAt: Date.now(), station, district };
+  c.status = "SUBMITTED";
+  c.history.push({ status: "SUBMITTED", at: Date.now(), note: `Received electronically via Bayaan API · forwarded to ${station}`, by: "e-FIR Portal" });
+  await saveCase(c);
+  await markCaseStage(caseId, "portal", { status: "done", detail: c.portal.ackNo });
+  await notifyCase(c);
+  await markCaseStage(caseId, "telegram", { status: c.telegramChats.length ? "done" : "pending", detail: c.telegramChats.length ? `${c.telegramChats.length} chat notified` : "not subscribed yet" });
+  return c;
+}
+
+/** Officer actions on the simulated portal. */
+export async function setStatus(caseId: string, status: CaseStatus, opts: { note?: string; io?: string; by?: string } = {}) {
+  const c = await mustGet(caseId);
+  if (!c.portal) throw new Error("Not filed on portal yet");
+  c.status = status;
+  if (status === "FIR_REGISTERED" && !c.portal.firNo) {
+    c.portal.firNo = `${String(Math.floor(100 + Math.random() * 800)).padStart(4, "0")}/${new Date().getFullYear()}`;
+  }
+  if (opts.io) c.portal.io = opts.io;
+  c.history.push({ status, at: Date.now(), note: opts.note, by: opts.by ?? "Station House Officer" });
+  await saveCase(c);
+  await notifyCase(c);
+  return c;
+}
+
+export async function subscribeTelegram(caseId: string, chatId: number) {
+  const c = await getCase(caseId);
+  if (!c) return null;
+  if (!c.telegramChats.includes(chatId)) c.telegramChats.push(chatId);
+  await saveCase(c);
+  return c;
+}

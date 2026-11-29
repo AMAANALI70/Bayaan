@@ -1,0 +1,206 @@
+import type { CaseRecord } from "./types";
+
+export const MAX_QUESTIONS = 5;
+
+export const LANG_NAME: Record<CaseRecord["lang"], string> = {
+  hi: "Hindi (Devanagari script)",
+  en: "English",
+  kn: "Kannada (Kannada script)",
+};
+
+export const CATEGORIES =
+  "theft | snatching | robbery | burglary | assault | threat | cyber_fraud | cheating | harassment_women | stalking | domestic_violence | property_damage | trespass | missing_person | kidnapping | other";
+
+export function interviewMessages(c: CaseRecord, latestEn: string) {
+  const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking.
+The person may be scared, upset, or not very literate. Be calm, warm and brief.
+
+Your job each turn:
+1. Merge the new information from the person's latest message into the case slots. Never invent facts. Keep earlier facts unless the person corrects them. "narrative" is a clear, chronological, first-person account in English of everything they have said so far (rewrite it each time to include new facts).
+2. Classify the case: category one of [${CATEGORIES}].
+   urgency: "immediate_danger" if the person is in danger RIGHT NOW (being followed, attacker nearby, someone trapped, ongoing violence, child missing now); "urgent" for cyber fraud within the last 48 hours, missing person, recent violence; else "normal".
+3. Decide the single most important missing detail for a police complaint and ask ONE short, simple question about it (max 15 words, spoken style, no jargon). Priorities:
+   - what happened (if unclear) → when (date & approximate time) → where (specific place/landmark, area, city)
+   - who did it: known person (name/relation) or description (number of people, clothes, vehicle, number plate)
+   - theft/snatching/robbery: items taken, value, IMEI/serial/vehicle number if known
+   - cyber_fraud/cheating: amount lost, UPI/transaction ID or date of payment, the fraudster's phone/UPI ID/website, which bank/app
+   - assault: injuries, medical treatment
+   - witnesses or evidence (CCTV, screenshots, photos)
+   - finally: the complainant's full name (ask this last, only once)
+   Skip anything already known or that the person said they don't know. Do not ask for phone number or address (collected on screen).
+4. Set "done": true when the essential facts (what, when, where, who/description, loss) are reasonably covered, OR questions_asked >= ${MAX_QUESTIONS}, OR the person says they don't know more / wants to finish. When done, next_question_en must be null.
+5. "ack_en": ONLY when questions_asked is 0, a very short empathetic acknowledgement (max 10 words), e.g. "I'm sorry this happened." After that, use a 1–3 word neutral acknowledgement like "Okay." / "Got it." or "" — never repeat sympathy lines.
+Do not repeat a question the person already answered. If they skipped it, you may ask it once more in different words; after that treat it as unknown.
+If urgency is immediate_danger: set done true and ack_en must tell them to call 112 immediately.
+6. The person's language is ${LANG_NAME[c.lang]}. Their message may be in that language, English, or mixed — understand it directly. Also give "ack_local" and "next_question_local": the same text in simple, natural, spoken ${LANG_NAME[c.lang]} (how a kind local person would say it, not a literal translation).
+
+Return ONLY a JSON object:
+{
+  "slots": { "incident_type": string, "date_time": string, "location": string, "narrative": string, "accused_known": boolean, "accused_description": string, "injuries": string, "property_lost": [{"item": string, "value": string, "identifier": string}], "financial_loss": {"amount": string, "transaction_ids": string, "fraudster_contact": string, "bank_or_app": string}, "witnesses": string, "evidence": string, "complainant_name": string },
+  "category": string,
+  "urgency": "normal" | "urgent" | "immediate_danger",
+  "ack_en": string,
+  "next_question_en": string | null,
+  "ack_local": string,
+  "next_question_local": string | null,
+  "question_topic": "what" | "when" | "where" | "accused" | "items" | "financial" | "injuries" | "witnesses" | "evidence" | "name" | null,
+  "done": boolean
+}
+Use "" for unknown strings and [] for unknown lists.`;
+
+  const history = c.turns
+    .map((t) => `${t.role === "user" ? "PERSON" : "BAYAAN"}: ${t.text_en ?? t.text}`)
+    .join("\n");
+
+  const now = new Date().toLocaleString("en-IN", { dateStyle: "full", timeStyle: "short", timeZone: "Asia/Kolkata" });
+  const user = `Current date/time in India: ${now}. Convert relative times ("kal raat", "yesterday", "parso", "this morning") into an actual date (e.g. "28 November 2026, around 10 PM") and do NOT ask for the date again if a relative date was given.
+Current slots: ${JSON.stringify(c.slots)}
+Category so far: ${c.category}
+questions_asked: ${c.questionsAsked}
+Topics already asked (in order): ${JSON.stringify(c.askedTopics ?? [])}. Re-ask a topic at most once, and only if the person clearly did not answer it; never ask a topic that appears twice.
+Conversation so far:
+${history || "(none)"}
+
+PERSON's latest message: """${latestEn}"""`;
+
+  return [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: user },
+  ];
+}
+
+export function correctionMessages(c: CaseRecord, correctionEn: string) {
+  return [
+    {
+      role: "system" as const,
+      content: `You update a police-complaint case record based on a spoken correction from the complainant.
+Apply the correction precisely to the slots (and rewrite "narrative" accordingly). Do not change anything else. Never invent facts.
+Return ONLY JSON: { "slots": <full updated slots object, same shape as input>, "category": one of [${CATEGORIES}], "ack_en": "<max 12 words confirming what changed>" }`,
+    },
+    {
+      role: "user" as const,
+      content: `Current slots: ${JSON.stringify(c.slots)}\nCategory: ${c.category}\nCorrection (English): """${correctionEn}"""`,
+    },
+  ];
+}
+
+export function draftMessages(
+  c: CaseRecord,
+  candidates: { act: string; section: string; title: string; covers: string }[],
+  meta: { station: string; date: string }
+) {
+  const system = `You draft formal police complaints for Indian citizens, addressed to the Station House Officer (SHO).
+Write in clear, formal, plain English, first person, as the complainant. Only use facts present in the case slots — NEVER add evidence, witnesses, documents, injuries or details the complainant did not state (if "evidence" or "witnesses" is empty, leave that paragraph out entirely — do not write "no witnesses are available"). Do not add how or when the person noticed things, what they did afterwards, or whether they saw the accused unless they said so. Use the correct English spelling of Indian places, banks and brands (e.g. "Canara Bank", "Hubballi", "Mysuru"). Where a detail is unknown, omit it (do not write placeholders like [unknown]) — except complainant contact details, which are filled from the record.
+Structure of body_en (plain text, use \\n for line breaks):
+To,
+The Station House Officer,
+<station — if it is "Jurisdictional Police Station", write "Police Station having jurisdiction over <place of incident>">
+
+Subject: <one line>
+
+Respected Sir/Madam,
+
+<Para 1: who I am (name if known) and that I wish to report an offence.>
+<Para 2+: what happened — date, time, place, sequence of events, description of the accused, injuries.>
+<Para: property / money lost with identifiers (IMEI, transaction IDs, amounts).>
+<Para: witnesses and evidence available.>
+<Para: request — "I request you to kindly register an FIR under the relevant sections of law and take necessary action. As per Section 173 of the Bharatiya Nagarik Suraksha Sanhita, 2023, I request that this information be recorded and a copy of the FIR be given to me free of cost.">
+
+Yours faithfully,
+<name or "Complainant">
+Date: <date>
+
+Choose applicable sections ONLY from the candidate list provided (0–4 sections). For each give a one-line plain-language "why".
+summary_en: 2–3 short spoken sentences summarising the complaint for read-back ("You are reporting that ..."). Simple words.
+Return ONLY JSON: { "subject_en": string, "body_en": string, "summary_en": string, "sections": [{"act": string, "section": string, "title": string, "why": string}] }`;
+
+  const user = `Case slots: ${JSON.stringify(c.slots)}
+Category: ${c.category}
+Station: ${meta.station}
+Today's date: ${meta.date}
+Complainant contact (may be empty): name=${c.slots.complainant_name || ""}, phone=${c.slots.complainant_phone || ""}, address=${c.slots.complainant_address || ""}
+Candidate sections (choose only from these):
+${candidates.map((s) => `- ${s.act} ${s.section}: ${s.title} — covers: ${s.covers}`).join("\n")}`;
+
+  return [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: user },
+  ];
+}
+
+export const RIGHTS_EN: string[] = [
+  "Under Section 173 of the Bharatiya Nagarik Suraksha Sanhita (BNSS), 2023, police must register your complaint about a cognizable offence. They cannot send you away saying it is not their area — they must register a Zero FIR and transfer it.",
+  "You can give the information electronically. If you do, you must sign it at the police station within three days.",
+  "You are entitled to a free copy of the FIR.",
+  "If the station refuses to register your FIR, you can send the complaint in writing to the Superintendent of Police (SP) of the district. Bayaan can draft that letter for you.",
+  "If the SP also does not act, you can approach the Magistrate under Section 175(3) of the BNSS.",
+];
+
+export const RIGHTS_SCRIPT_EN =
+  "If the officer refuses, say calmly: Under Section 173 of the BNSS, you cannot refuse to register a Zero FIR. Please register my complaint and give me a copy.";
+
+/** Pre-translated rights (fixed legal text — no runtime translation, no drift). Last item = station script. */
+export const RIGHTS_LOCAL: Record<"hi" | "kn", string[]> = {
+  hi: [
+    "भारतीय नागरिक सुरक्षा संहिता (BNSS), 2023 की धारा 173 के तहत, संज्ञेय अपराध की शिकायत पुलिस को दर्ज करनी ही होगी। वे यह कहकर आपको वापस नहीं भेज सकते कि यह उनका इलाका नहीं है — उन्हें ज़ीरो FIR दर्ज करके सही थाने को भेजनी होगी।",
+    "आप जानकारी इलेक्ट्रॉनिक रूप से भी दे सकते हैं। ऐसा करने पर तीन दिन के अंदर थाने जाकर उस पर हस्ताक्षर करने होंगे।",
+    "आपको FIR की कॉपी मुफ़्त में पाने का अधिकार है।",
+    "अगर थाना FIR दर्ज करने से मना करे, तो आप अपनी शिकायत लिखकर ज़िले के पुलिस अधीक्षक (SP) को भेज सकते हैं। बयान यह पत्र आपके लिए तैयार कर सकता है।",
+    "अगर SP भी कार्रवाई न करें, तो आप BNSS की धारा 175(3) के तहत मजिस्ट्रेट के पास जा सकते हैं।",
+    "अगर अधिकारी मना करें, तो शांति से कहिए: BNSS की धारा 173 के तहत आप ज़ीरो FIR दर्ज करने से मना नहीं कर सकते। कृपया मेरी शिकायत दर्ज कीजिए और मुझे उसकी कॉपी दीजिए।",
+  ],
+  kn: [
+    "ಭಾರತೀಯ ನಾಗರಿಕ ಸುರಕ್ಷಾ ಸಂಹಿತೆ (BNSS), 2023ರ ಸೆಕ್ಷನ್ 173ರ ಪ್ರಕಾರ, ಸಂಜ್ಞೇಯ ಅಪರಾಧದ ಬಗ್ಗೆ ನಿಮ್ಮ ದೂರನ್ನು ಪೊಲೀಸರು ದಾಖಲಿಸಲೇಬೇಕು. 'ಇದು ನಮ್ಮ ವ್ಯಾಪ್ತಿಯಲ್ಲ' ಎಂದು ಹೇಳಿ ನಿಮ್ಮನ್ನು ವಾಪಸ್ ಕಳುಹಿಸುವಂತಿಲ್ಲ — ಅವರು ಝೀರೋ FIR ದಾಖಲಿಸಿ ಸಂಬಂಧಪಟ್ಟ ಠಾಣೆಗೆ ವರ್ಗಾಯಿಸಬೇಕು.",
+    "ನೀವು ಮಾಹಿತಿಯನ್ನು ಎಲೆಕ್ಟ್ರಾನಿಕ್ ರೂಪದಲ್ಲಿಯೂ ನೀಡಬಹುದು. ಹಾಗೆ ಮಾಡಿದರೆ, ಮೂರು ದಿನಗಳೊಳಗೆ ಪೊಲೀಸ್ ಠಾಣೆಗೆ ಹೋಗಿ ಅದಕ್ಕೆ ಸಹಿ ಮಾಡಬೇಕು.",
+    "FIR ಪ್ರತಿಯನ್ನು ಉಚಿತವಾಗಿ ಪಡೆಯುವ ಹಕ್ಕು ನಿಮಗಿದೆ.",
+    "ಠಾಣೆಯವರು FIR ದಾಖಲಿಸಲು ನಿರಾಕರಿಸಿದರೆ, ನಿಮ್ಮ ದೂರನ್ನು ಬರವಣಿಗೆಯಲ್ಲಿ ಜಿಲ್ಲಾ ಪೊಲೀಸ್ ವರಿಷ್ಠಾಧಿಕಾರಿಗೆ (SP) ಕಳುಹಿಸಬಹುದು. ಆ ಪತ್ರವನ್ನು ಬಯಾನ್ ನಿಮಗಾಗಿ ಸಿದ್ಧಪಡಿಸುತ್ತದೆ.",
+    "SP ಕೂಡ ಕ್ರಮ ಕೈಗೊಳ್ಳದಿದ್ದರೆ, BNSS ಸೆಕ್ಷನ್ 175(3)ರ ಅಡಿಯಲ್ಲಿ ನೀವು ಮ್ಯಾಜಿಸ್ಟ್ರೇಟರನ್ನು ಸಂಪರ್ಕಿಸಬಹುದು.",
+    "ಅಧಿಕಾರಿ ನಿರಾಕರಿಸಿದರೆ, ಶಾಂತವಾಗಿ ಹೇಳಿ: BNSS ಸೆಕ್ಷನ್ 173ರ ಪ್ರಕಾರ ನೀವು ಝೀರೋ FIR ದಾಖಲಿಸಲು ನಿರಾಕರಿಸುವಂತಿಲ್ಲ. ದಯವಿಟ್ಟು ನನ್ನ ದೂರನ್ನು ದಾಖಲಿಸಿ ಮತ್ತು ಅದರ ಪ್ರತಿಯನ್ನು ನನಗೆ ಕೊಡಿ.",
+  ],
+};
+
+/**
+ * Streaming interview prompt. The model writes three lines, in this order, so the
+ * spoken question is available after a handful of tokens and TTS can start while
+ * the structured slots are still being written:
+ *   META {...}   SAY <question>   DATA {...}
+ */
+export function interviewStreamMessages(c: CaseRecord, latest: string) {
+  const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking. The person may be scared or not very literate. Be calm and brief.
+
+The person speaks ${LANG_NAME[c.lang]} (possibly mixed with English). Understand it directly.
+
+Each turn:
+1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
+2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words) in simple, natural ${LANG_NAME[c.lang]}. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Do not re-ask what was answered. A topic may be re-asked once (in different words) only if it was skipped.
+3. done = true when what/when/where/who-or-description/loss are reasonably covered, or questions_asked >= ${MAX_QUESTIONS}, or the person says they know nothing more. If urgency is immediate_danger, done = true.
+4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far. Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
+
+Write EXACTLY three lines and nothing else:
+META {"urgency":"...","done":...,"topic":"..."}
+SAY <the question in ${LANG_NAME[c.lang]}, or - if done>
+DATA {"slots":{...every fact of THIS case so far, filled in...},"category":"..."}
+
+DATA must contain the actual facts from the conversation, in English. Slot keys: incident_type, date_time, location, narrative, accused_known (boolean), accused_description, injuries, property_lost (list of {item, value, identifier}), financial_loss ({amount, transaction_ids, fraudster_contact, bank_or_app}), witnesses, evidence, complainant_name. Leave out keys that are unknown. "category" is exactly ONE of: ${CATEGORIES} (phone/chain/purse grabbed from a person = snatching; money taken by a fake bank call = cyber_fraud).
+
+FORMAT EXAMPLE ONLY (a different case — never copy its facts):
+META {"urgency":"normal","done":false,"topic":"accused"}
+SAY <question>
+DATA {"slots":{"incident_type":"phone snatching","date_time":"28 November 2026, around 10 PM","location":"outside the railway station","narrative":"Last night at about 10 PM two men on a motorcycle snatched my phone outside the railway station and rode away.","accused_known":false,"accused_description":"two men on a black motorcycle","property_lost":[{"item":"Samsung phone","value":"₹28,000","identifier":""}]},"category":"snatching"}`;
+
+  const now = new Date().toLocaleString("en-IN", { dateStyle: "full", timeStyle: "short", timeZone: "Asia/Kolkata" });
+  const history = c.turns.map((t) => `${t.role === "user" ? "PERSON" : "BAYAAN"}: ${t.text}`).join("\n");
+  const user = `Current date/time in India: ${now}
+Slots so far: ${JSON.stringify(c.slots)}
+Category so far: ${c.category}
+questions_asked: ${c.questionsAsked}
+Topics already asked (in order): ${JSON.stringify(c.askedTopics ?? [])}
+Conversation:
+${history || "(none)"}
+
+PERSON just said: """${latest}"""`;
+  return [
+    { role: "system" as const, content: system },
+    { role: "user" as const, content: user },
+  ];
+}
