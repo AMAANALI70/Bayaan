@@ -1,3 +1,4 @@
+import { rateLimited, tooMany } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { speechToText } from "@/lib/sarvam";
 import type { Lang } from "@/lib/types";
@@ -7,6 +8,8 @@ export const maxDuration = 30;
 
 /** Transcribe one piece of speech while the person is still talking. */
 export async function POST(req: Request) {
+  // per-IP limit so a leaked link cannot drain the Groq/Sarvam credits
+  if (rateLimited(req, "stt", 120)) return tooMany();
   const t0 = Date.now();
   try {
     const form = await req.formData();

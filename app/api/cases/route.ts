@@ -1,12 +1,13 @@
 import { NextResponse } from "next/server";
 import { createCase } from "@/lib/caseflow";
 import { warmPhrases } from "@/lib/turnStream";
-import { listCases } from "@/lib/store";
+import { rateLimited, tooMany } from "@/lib/security";
 import type { Lang } from "@/lib/types";
 
 export const runtime = "nodejs";
 
 export async function POST(req: Request) {
+  if (rateLimited(req, "new-case", 10)) return tooMany();
   const { lang } = (await req.json().catch(() => ({}))) as { lang?: Lang };
   const l: Lang = lang === "en" || lang === "kn" ? lang : "hi";
   const c = await createCase(l);
@@ -14,7 +15,5 @@ export async function POST(req: Request) {
   return NextResponse.json({ id: c.id });
 }
 
-export async function GET() {
-  const cases = await listCases(200);
-  return NextResponse.json({ cases });
-}
+// No GET here on purpose: listing every complaint (names, phones, addresses) must never be public.
+// The officer desk lists filed complaints through /api/portal/complaints, which needs the officer PIN.

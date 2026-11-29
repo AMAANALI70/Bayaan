@@ -66,9 +66,21 @@ export default function OfficerDesk() {
   const [toast, setToast] = useState<string | null>(null);
   const [fresh, setFresh] = useState<Set<string>>(new Set());
   const known = useRef<Set<string> | null>(null);
+  // the complaint list holds personal data, so even viewing it needs the officer PIN
+  const pinRef = useRef("");
+  const [locked, setLocked] = useState<string | null>(null);
+  const [pinDraft, setPinDraft] = useState("");
 
   const load = useCallback(async () => {
-    const data = await fetch("/api/portal/complaints", { cache: "no-store" }).then((r) => r.json());
+    const res = await fetch("/api/portal/complaints", { cache: "no-store", headers: { "x-officer-pin": pinRef.current } });
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      setLocked(data.error || "Officer PIN required");
+      setCases([]);
+      known.current = null;
+      return;
+    }
+    setLocked(null);
     const list: CaseRecord[] = data.cases ?? [];
     setCases(list);
     // highlight complaints that arrived since the last poll
@@ -83,13 +95,24 @@ export default function OfficerDesk() {
   }, []);
 
   useEffect(() => {
+    try {
+      pinRef.current = sessionStorage.getItem("officer-pin") ?? "";
+      setPin(pinRef.current);
+    } catch {}
     load();
     const iv = setInterval(load, 4000);
-    try {
-      setPin(sessionStorage.getItem("officer-pin") ?? "");
-    } catch {}
     return () => clearInterval(iv);
   }, [load]);
+
+  async function unlock(e: React.FormEvent) {
+    e.preventDefault();
+    pinRef.current = pinDraft.trim();
+    setPin(pinRef.current);
+    try {
+      sessionStorage.setItem("officer-pin", pinRef.current);
+    } catch {}
+    await load();
+  }
 
   useEffect(() => {
     if (!toast) return;
@@ -126,6 +149,37 @@ export default function OfficerDesk() {
       setToast((e as Error).message);
     }
     setBusy(false);
+  }
+
+  if (locked) {
+    return (
+      <main className="mx-auto grid min-h-[60vh] max-w-[1240px] place-items-center px-4 py-6">
+        <form onSubmit={unlock} className="w-full max-w-[360px] rounded-lg border border-[#cbd5e1] bg-white p-6">
+          <h1 className="flex items-center gap-2 text-[20px] font-bold">
+            <ShieldCheck size={20} aria-hidden /> Officer desk
+          </h1>
+          <p className="mt-1 text-[14px] text-[#64748b]">Complaints contain personal details. Enter the officer PIN to continue.</p>
+          <label htmlFor="officer-pin" className="sr-only">
+            Officer PIN
+          </label>
+          <input
+            id="officer-pin"
+            value={pinDraft}
+            onChange={(e) => setPinDraft(e.target.value)}
+            type="password"
+            autoFocus
+            autoComplete="off"
+            placeholder="Officer PIN"
+            className="mt-4 h-10 w-full rounded-md border border-[#cbd5e1] px-3 text-[14px] outline-none focus:border-[#0369a1]"
+          />
+          {pinRef.current && <p className="mt-2 text-[13px] text-[#b91c1c]">{locked}</p>}
+          {!pinRef.current && locked.includes("not set") && <p className="mt-2 text-[13px] text-[#b91c1c]">{locked}</p>}
+          <button disabled={!pinDraft.trim()} className="mt-4 h-10 w-full rounded-md bg-[#0b2545] text-[14px] font-semibold text-white disabled:opacity-40">
+            Unlock
+          </button>
+        </form>
+      </main>
+    );
   }
 
   return (

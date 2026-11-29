@@ -1,11 +1,13 @@
 import { NextResponse } from "next/server";
 import { fileToPortal } from "@/lib/caseflow";
 import { listCases } from "@/lib/store";
+import { officerAuth, rateLimited, tooMany } from "@/lib/security";
 
 export const runtime = "nodejs";
 
 /** SIMULATED e-FIR portal intake API — Bayaan "files" complaints here. */
 export async function POST(req: Request) {
+  if (rateLimited(req, "file", 10)) return tooMany();
   try {
     const { caseId } = await req.json();
     const c = await fileToPortal(caseId);
@@ -15,8 +17,10 @@ export async function POST(req: Request) {
   }
 }
 
-/** Officer inbox: everything that has reached the portal. */
-export async function GET() {
+/** Officer inbox: everything that has reached the portal. Contains personal data, so it needs the officer PIN. */
+export async function GET(req: Request) {
+  const denied = officerAuth(req);
+  if (denied) return denied;
   const cases = (await listCases(200)).filter((c) => c.portal);
-  return NextResponse.json({ cases });
+  return NextResponse.json({ cases }, { headers: { "Cache-Control": "no-store" } });
 }

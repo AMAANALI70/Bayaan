@@ -30,8 +30,20 @@ npm run seed                 # optional: a ready-made demo case, BAY-DEMO01
 | `SARVAM_API_KEY` | Indian-language speech-to-text (Saaras v4), voices (Bulbul v4-flash), translation, backup LLM |
 | `GROQ_API_KEY` | Main LLM (`openai/gpt-oss-120b`, falls back to `gpt-oss-20b`) and Whisper speech-to-text fallback |
 | `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Status updates on Telegram (create a bot with @BotFather) |
-| `BAYAAN_ACCESS_CODE` | Optional access code, for exposing the app on a public URL |
+| `BAYAAN_ACCESS_CODE` | Optional access code, for exposing the app on a public URL (strongly recommended there) |
+| `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk. **Required in production**: without it the officer desk stays locked, because it lists personal details |
 | `UPSTASH_REDIS_REST_URL/TOKEN` | Shared storage for serverless hosting (local runs use a file) |
+
+### Security
+
+- No public endpoint lists complaints; the officer inbox needs the officer PIN.
+- The access-code cookie holds a hash of the code, and code/PIN guesses are rate-limited per IP.
+- AI and speech endpoints are rate-limited per IP so a leaked link cannot drain API credits.
+- Complaint IDs are cryptographically random; security headers (no framing, nosniff, HSTS, microphone-only permissions) are set on every response.
+
+## Deploy on Render (free)
+
+`render.yaml` is a Render Blueprint: Render dashboard → New → Blueprint → this repo, then fill in the keys. The free plan has no persistent disk, so set the Upstash Redis values, and set `NEXT_PUBLIC_APP_URL` to the `onrender.com` address once it is known.
 
 Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs out of credits it is skipped automatically: speech-to-text falls back to Groq Whisper, and voice to the device's own speech.
 

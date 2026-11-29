@@ -4,6 +4,7 @@ import { Suspense, useState } from "react";
 import { useSearchParams } from "next/navigation";
 import { ArrowRight } from "lucide-react";
 import { Mark } from "@/components/Brand";
+import { safeNext } from "@/lib/security";
 
 function Gate() {
   const params = useSearchParams();
@@ -16,9 +17,10 @@ function Gate() {
     setBusy(true);
     setErr(null);
     const res = await fetch("/api/access", { method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ code }) });
-    if (res.ok) window.location.href = params.get("next") || "/";
+    if (res.ok) window.location.href = safeNext(params.get("next"));
     else {
-      setErr("That code is not right.");
+      const data = await res.json().catch(() => ({}));
+      setErr(data.error || "That code is not right.");
       setBusy(false);
     }
   }

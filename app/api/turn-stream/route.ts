@@ -1,3 +1,4 @@
+import { rateLimited, tooMany } from "@/lib/security";
 import { runTurnStream } from "@/lib/turnStream";
 
 export const runtime = "nodejs";
@@ -6,6 +7,8 @@ export const dynamic = "force-dynamic";
 
 /** Server-sent events: the reply arrives in pieces (ack → question text → slots → voice). */
 export async function POST(req: Request) {
+  // per-IP limit so a leaked link cannot drain the Groq/Sarvam credits
+  if (rateLimited(req, "ai", 60)) return tooMany();
   const form = await req.formData();
   const caseId = String(form.get("caseId") || "");
   const prefix = String(form.get("prefix") || "");

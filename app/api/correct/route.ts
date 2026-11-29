@@ -1,3 +1,4 @@
+import { rateLimited, tooMany } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { applyCorrection } from "@/lib/caseflow";
 
@@ -5,6 +6,8 @@ export const runtime = "nodejs";
 export const maxDuration = 60;
 
 export async function POST(req: Request) {
+  // per-IP limit so a leaked link cannot drain the Groq/Sarvam credits
+  if (rateLimited(req, "ai", 60)) return tooMany();
   try {
     const form = await req.formData();
     const caseId = String(form.get("caseId") || "");

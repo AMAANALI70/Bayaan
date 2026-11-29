@@ -1,10 +1,13 @@
+import { rateLimited, tooMany } from "@/lib/security";
 import { NextResponse } from "next/server";
 import { getCase } from "@/lib/store";
 import { updateContact } from "@/lib/caseflow";
 
 export const runtime = "nodejs";
 
-export async function GET(_req: Request, { params }: { params: Promise<{ id: string }> }) {
+export async function GET(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  // complaint IDs are random; a per-IP limit makes guessing them impractical
+  if (rateLimited(req, "case-read", 120)) return tooMany();
   const { id } = await params;
   const c = await getCase(id);
   if (!c) return NextResponse.json({ error: "Not found" }, { status: 404 });
@@ -13,6 +16,7 @@ export async function GET(_req: Request, { params }: { params: Promise<{ id: str
 
 /** Update contact details typed on screen (name / phone / address). */
 export async function PATCH(req: Request, { params }: { params: Promise<{ id: string }> }) {
+  if (rateLimited(req, "case-write", 30)) return tooMany();
   const { id } = await params;
   try {
     const body = await req.json();

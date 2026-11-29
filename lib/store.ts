@@ -89,8 +89,10 @@ export async function listCases(limit = 100): Promise<CaseRecord[]> {
 
 const ALPHABET = "ABCDEFGHJKLMNPQRSTUVWXYZ23456789";
 export function newCaseId(): string {
+  // cryptographically random (Math.random is predictable); 32 letters = 5 bits, so `& 31` has no bias
+  const bytes = crypto.getRandomValues(new Uint8Array(6));
   let s = "";
-  for (let i = 0; i < 6; i++) s += ALPHABET[Math.floor(Math.random() * ALPHABET.length)];
+  for (const b of bytes) s += ALPHABET[b & 31];
   return `BAY-${s}`;
 }
 
