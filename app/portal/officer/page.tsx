@@ -69,17 +69,24 @@ export default function OfficerDesk() {
   // the complaint list holds personal data, so even viewing it needs the officer PIN
   const pinRef = useRef("");
   const [locked, setLocked] = useState<string | null>(null);
+  const lockedRef = useRef(false);
   const [pinDraft, setPinDraft] = useState("");
+  const [pinError, setPinError] = useState<string | null>(null); // shown only after a failed Unlock
+  const [checking, setChecking] = useState(false);
+  const [ready, setReady] = useState(false); // first access check done (nothing of the desk shows before)
 
-  const load = useCallback(async () => {
+  /** Loads the inbox; false when the PIN is missing or wrong. */
+  const load = useCallback(async (): Promise<boolean> => {
     const res = await fetch("/api/portal/complaints", { cache: "no-store", headers: { "x-officer-pin": pinRef.current } });
     const data = await res.json().catch(() => ({}));
     if (!res.ok) {
+      lockedRef.current = true;
       setLocked(data.error || "Officer PIN required");
       setCases([]);
       known.current = null;
-      return;
+      return false;
     }
+    lockedRef.current = false;
     setLocked(null);
     const list: CaseRecord[] = data.cases ?? [];
     setCases(list);
@@ -92,6 +99,7 @@ export default function OfficerDesk() {
       }
     }
     known.current = new Set(list.map((c) => c.id));
+    return true;
   }, []);
 
   useEffect(() => {
@@ -99,19 +107,29 @@ export default function OfficerDesk() {
       pinRef.current = sessionStorage.getItem("officer-pin") ?? "";
       setPin(pinRef.current);
     } catch {}
-    load();
-    const iv = setInterval(load, 4000);
+    load().finally(() => setReady(true));
+    // refresh the inbox only while unlocked (no 401s every few seconds on the PIN screen)
+    const iv = setInterval(() => {
+      if (!lockedRef.current) load();
+    }, 4000);
     return () => clearInterval(iv);
   }, [load]);
 
   async function unlock(e: React.FormEvent) {
     e.preventDefault();
+    setPinError(null);
+    setChecking(true);
     pinRef.current = pinDraft.trim();
     setPin(pinRef.current);
-    try {
-      sessionStorage.setItem("officer-pin", pinRef.current);
-    } catch {}
-    await load();
+    const ok = await load();
+    setChecking(false);
+    if (ok) {
+      try {
+        sessionStorage.setItem("officer-pin", pinRef.current);
+      } catch {}
+    } else {
+      setPinError("That PIN is not right. Please try again.");
+    }
   }
 
   useEffect(() => {
@@ -151,6 +169,16 @@ export default function OfficerDesk() {
     setBusy(false);
   }
 
+  if (!ready) {
+    return (
+      <main className="mx-auto grid min-h-[60vh] max-w-[1240px] place-items-center px-4 py-6">
+        <p className="flex items-center gap-2 text-[14px] text-[#64748b]">
+          <ShieldCheck size={16} aria-hidden /> Checking access…
+        </p>
+      </main>
+    );
+  }
+
   if (locked) {
     return (
       <main className="mx-auto grid min-h-[60vh] max-w-[1240px] place-items-center px-4 py-6">
@@ -166,17 +194,24 @@ export default function OfficerDesk() {
           <input
             id="officer-pin"
             value={pinDraft}
-            onChange={(e) => setPinDraft(e.target.value)}
+            onChange={(e) => {
+              setPinDraft(e.target.value);
+              setPinError(null);
+            }}
             type="password"
             autoFocus
             autoComplete="off"
             placeholder="Officer PIN"
             className="mt-4 h-10 w-full rounded-md border border-[#cbd5e1] px-3 text-[14px] outline-none focus:border-[#0369a1]"
           />
-          {pinRef.current && <p className="mt-2 text-[13px] text-[#b91c1c]">{locked}</p>}
-          {!pinRef.current && locked.includes("not set") && <p className="mt-2 text-[13px] text-[#b91c1c]">{locked}</p>}
-          <button disabled={!pinDraft.trim()} className="mt-4 h-10 w-full rounded-md bg-[#0b2545] text-[14px] font-semibold text-white disabled:opacity-40">
-            Unlock
+          {/* errors only after a failed attempt; a server without a PIN configured says so at once */}
+          {locked.includes("not set") ? (
+            <p className="mt-2 text-[13px] text-[#b91c1c]">{locked}</p>
+          ) : (
+            pinError && !checking && <p className="mt-2 text-[13px] text-[#b91c1c]">{pinError}</p>
+          )}
+          <button disabled={!pinDraft.trim() || checking} className="mt-4 h-10 w-full rounded-md bg-[#0b2545] text-[14px] font-semibold text-white disabled:opacity-40">
+            {checking ? "Checking…" : "Unlock"}
           </button>
         </form>
       </main>
