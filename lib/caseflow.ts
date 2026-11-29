@@ -1,7 +1,7 @@
 import "server-only";
 import { chatJSON } from "./llm";
 import { candidateSections, isKnownSection } from "./legal";
-import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN } from "./prompts";
+import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN, canonicalTopic, topicAnswered } from "./prompts";
 import { speechToText, textToSpeech, translate, translateFields } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { isMixed, langFromText, speechLang, stickyLang } from "./language";
@@ -26,9 +26,44 @@ export const ACK: Record<Lang, { sorry: string; ok: string; thanks: string }> = 
   kn: { sorry: "ನಿಮಗೆ ಹೀಗಾಗಿದ್ದಕ್ಕೆ ತುಂಬಾ ಬೇಸರವಾಗಿದೆ.", ok: "ಸರಿ.", thanks: "ಧನ್ಯವಾದಗಳು." },
 };
 
-/** "That's all" in Hindi / Hinglish / Kannada / English → stop asking. */
-export const FINISH_RE =
-  /^(bas|bus|bas itna( hi)?|itna hi|बस|बस इतना( ही)?|इतना ही|और कुछ नहीं|aur kuch nahi|that'?s (all|it)|nothing (else|more)|no more|done|i don'?t know (anything )?more|ಅಷ್ಟೇ|ಇಷ್ಟೇ|ಬೇರೆ ಏನೂ ಇಲ್ಲ|ಮುಗಿಯಿತು)[\s.!।]*$/i;
+/** "That's all" in Hindi / Hinglish / Kannada / English (longest first, so "bas itna hi" wins over "bas"). */
+const FINISH_PHRASES = [
+  "i don't know anything more", "i dont know anything more", "i don't know more", "i dont know more",
+  "that's everything", "thats everything", "that is all", "that's all", "thats all", "that's it", "thats it",
+  "nothing else", "nothing more", "no more", "done",
+  "aur kuchh nahi", "aur kuch nahi", "kuch aur nahi", "bas itna hi", "bas itna", "bas yahi", "itna hi tha", "itna hi", "yahi tha", "bas", "bus",
+  "और कुछ नहीं", "कुछ और नहीं", "बस इतना ही", "बस इतना", "बस यही", "इतना ही था", "इतना ही", "बस",
+  "ಅಷ್ಟೇ ಸಾಕು", "ಬೇರೆ ಏನೂ ಇಲ್ಲ", "ಇನ್ನೇನೂ ಇಲ್ಲ", "ಮತ್ತೇನೂ ಇಲ್ಲ", "ಮುಗಿಯಿತು", "ಅಷ್ಟೇ", "ಇಷ್ಟೇ", "bere enu illa", "ashte", "ishte",
+];
+/** Allowed around a finish phrase, but never enough on their own ("no" alone can be a real answer). */
+const FINISH_FILLERS = [
+  "thank you", "thanks", "theek hai", "ji nahi", "nahin", "nahi", "nope", "no", "okay", "ok", "sir", "madam", "ji", "aur", "and",
+  "ठीक है", "जी नहीं", "धन्यवाद", "नहीं", "नही", "और", "जी",
+  "ಧನ್ಯವಾದಗಳು", "ಧನ್ಯವಾದ", "ಇಲ್ಲ", "ಸರಿ", "ಮತ್ತು", "illa", "sari",
+];
+
+/**
+ * True when the whole message only says "that's all" (plus fillers such as no / okay / thanks):
+ * "Nahi, bas itna hi, और कुछ नहीं।" and "ಇಲ್ಲ, ಅಷ್ಟೇ" finish; "no" or "bus stop ke paas" do not.
+ */
+export function wantsToFinish(text: string): boolean {
+  let s = ` ${text.toLowerCase().replace(/[’`]/g, "'").replace(/[,.!?।॥;:"“”()\-–—\n]+/g, " ").replace(/\s+/g, " ").trim()} `;
+  if (s.trim().split(" ").length > 12) return false; // a real answer, not a sign-off
+  let found = false;
+  for (const p of FINISH_PHRASES) {
+    const needle = ` ${p} `;
+    while (s.includes(needle)) {
+      s = s.replace(needle, " ");
+      found = true;
+    }
+  }
+  if (!found) return false;
+  for (const f of FINISH_FILLERS) {
+    const needle = ` ${f} `;
+    while (s.includes(needle)) s = s.replace(needle, " ");
+  }
+  return s.trim() === "";
+}
 
 export const FIXED: Record<"hi" | "kn", { done: string; danger: string; unclear: string }> = {
   hi: {
@@ -131,16 +166,20 @@ export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: 
     done: boolean;
   }>(interviewMessages(c, userEn));
 
+  const slotsBefore = c.slots;
   c.slots = mergeSlots(c.slots, data.slots);
   c.category = asCategory(data.category, c.category);
   c.urgency = asUrgency(data.urgency);
   // a topic may be asked twice (the person may have answered something else the first time), never three times
   const asked = [...(c.askedTopics ?? [])];
   const timesAsked = (t?: string | null) => (t ? asked.filter((x) => x === t).length : 0);
-  const repeatTopic = timesAsked(data.question_topic) >= 2;
-  const wantsToFinish = FINISH_RE.test(userText.trim()) || FINISH_RE.test(userEn.trim());
+  // asked twice already, or asked before and the slots already hold the answer (judged on the slots
+  // as they were BEFORE this turn, so a topic the person only just answered is not counted)
+  const qTopic = canonicalTopic(data.question_topic);
+  const repeatTopic = timesAsked(qTopic) >= 2 || (timesAsked(qTopic) >= 1 && topicAnswered(qTopic, slotsBefore));
+  const finishing = wantsToFinish(userText) || wantsToFinish(userEn);
   const done =
-    wantsToFinish ||
+    finishing ||
     repeatTopic || // model ran out of new questions → stop instead of nagging
     Boolean(data.done) ||
     !data.next_question_en ||
@@ -161,7 +200,7 @@ export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: 
   } else {
     replyEn = `${ACK.en[first ? "sorry" : "ok"]} ${data.next_question_en}`;
     c.questionsAsked += 1;
-    if (data.question_topic) asked.push(data.question_topic);
+    if (qTopic) asked.push(qTopic);
     c.askedTopics = asked;
     if (c.lang === "en") reply = replyEn;
     else if (!useSarvam && data.next_question_local) reply = `${ack} ${data.next_question_local}`;

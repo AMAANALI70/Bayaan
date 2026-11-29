@@ -1,15 +1,15 @@
 import "server-only";
 import {
   ACK,
-  FINISH_RE,
   FIXED,
+  wantsToFinish,
   asCategory,
   asUrgency,
   mergeSlots,
   mustGet,
 } from "./caseflow";
 import { chatJSON, chatStream, extractJson } from "./llm";
-import { MAX_QUESTIONS, interviewMessages, interviewStreamMessages } from "./prompts";
+import { MAX_QUESTIONS, canonicalTopic, interviewMessages, interviewStreamMessages, topicAnswered } from "./prompts";
 import { cachedTts, speechToText, textToSpeech } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { saveCase } from "./store";
@@ -109,7 +109,7 @@ export async function runTurnStream(
 
   // ── SHORTCUT: the acknowledgement needs no model — cached voice, plays at once
   const first = c.questionsAsked === 0;
-  const wantsFinish = FINISH_RE.test(userText);
+  const wantsFinish = wantsToFinish(userText);
   const ackText = ACK[lang][first ? "sorry" : wantsFinish ? "thanks" : "ok"];
   const ackP = cachedTts(ackText, lang).then((audio) => {
     emit("ack", { text: ackText, audio, lang });
@@ -137,8 +137,14 @@ export async function runTurnStream(
   const asked = [...(c.askedTopics ?? [])];
   const decide = (meta: { urgency?: string; done?: boolean; topic?: string } | null, say: string | null) => {
     urgency = asUrgency(meta?.urgency ?? c.urgency);
-    topic = meta?.topic && meta.topic !== "none" ? meta.topic : null;
-    const repeat = topic ? asked.filter((x) => x === topic).length >= 2 : false;
+    topic = canonicalTopic(meta?.topic);
+    // asked twice already, or asked before and already answered (c.slots = facts before this turn)
+    const times = topic ? asked.filter((x) => x === topic).length : 0;
+    // ...or the very same question again, word for word (the model sometimes labels it with another topic)
+    const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
+    // (saved assistant turns are "<ack> <question>", so compare the end)
+    const sameAsBefore = Boolean(say && norm(say)) && c.turns.some((t) => t.role === "assistant" && norm(t.text).endsWith(norm(say!)));
+    const repeat = times >= 2 || (times >= 1 && topicAnswered(topic, c.slots)) || sameAsBefore;
     done =
       Boolean(meta?.done) || wantsFinish || repeat || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
     if (urgency === "immediate_danger") reply = fixedLine("danger", lang);

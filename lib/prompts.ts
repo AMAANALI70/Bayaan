@@ -33,6 +33,51 @@ export function replyStyle(c: Pick<CaseRecord, "lang" | "mixed">): string {
   return `The person is speaking ${lang}. Reply in simple, natural, spoken ${lang}, how a kind local person talks. Keep common words like FIR, police, phone, UPI as they are. ${script} ${casual}`;
 }
 
+const TOPICS = ["when", "where", "accused", "items", "financial", "injuries", "witnesses", "evidence", "name"] as const;
+
+/** True when the slots already hold an answer for this question topic (so asking it again is a repeat). */
+export function topicAnswered(topic: string | null | undefined, slots: CaseRecord["slots"]): boolean {
+  const has = (v?: string) => Boolean(v && v.trim());
+  switch (topic) {
+    case "when": return has(slots.date_time);
+    case "where": return has(slots.location);
+    case "accused": return has(slots.accused_description) || slots.accused_known === true;
+    case "items": return (slots.property_lost ?? []).some((p) => has(p.item) && has(p.value));
+    case "financial": return has(slots.financial_loss?.amount);
+    case "injuries": return has(slots.injuries);
+    case "witnesses": return has(slots.witnesses);
+    case "evidence": return has(slots.evidence);
+    case "name": return has(slots.complainant_name);
+    default: return false;
+  }
+}
+
+/**
+ * The model's topic label, mapped onto one fixed topic. It writes free-form labels ("value",
+ * "financial_loss", "description", "complainant_name"), and the same question under two labels
+ * would otherwise slip past the repeat check.
+ */
+export function canonicalTopic(raw: string | null | undefined): string | null {
+  const t = (raw ?? "").toLowerCase().trim();
+  if (!t || t === "none" || t === "null") return null;
+  if (/name/.test(t)) return "name";
+  if (/when|time|date/.test(t)) return "when";
+  if (/where|place|location|landmark/.test(t)) return "where";
+  if (/injur|hurt|medical/.test(t)) return "injuries";
+  if (/witness/.test(t)) return "witnesses";
+  if (/evidence|cctv|photo|screenshot|proof/.test(t)) return "evidence";
+  if (/financ|amount|money|upi|transaction|bank|fraud/.test(t)) return "financial";
+  if (/item|value|property|model|imei|serial|stolen|lost|phone|price|worth/.test(t)) return "items";
+  if (/accused|suspect|descri|who|person|people|vehicle|bike|cloth|plate|attacker/.test(t)) return "accused";
+  if (/what|incident|happen/.test(t)) return "what";
+  return t;
+}
+
+/** Topics whose answer is already known, for the prompt ("do not ask these"). */
+export function answeredTopics(slots: CaseRecord["slots"]): string[] {
+  return TOPICS.filter((t) => topicAnswered(t, slots));
+}
+
 export const CATEGORIES =
   "theft | snatching | robbery | burglary | assault | threat | cyber_fraud | cheating | harassment_women | stalking | domestic_violence | property_damage | trespass | missing_person | kidnapping | other";
 
@@ -83,6 +128,7 @@ Current slots: ${JSON.stringify(c.slots)}
 Category so far: ${c.category}
 questions_asked: ${c.questionsAsked}
 Topics already asked (in order): ${JSON.stringify(c.askedTopics ?? [])}. Re-ask a topic at most once, and only if the person clearly did not answer it; never ask a topic that appears twice.
+Topics already answered (do NOT ask these, and do not ask about anything in the latest message): ${JSON.stringify(answeredTopics(c.slots))}
 Conversation so far:
 ${history || "(none)"}
 
@@ -200,19 +246,20 @@ ${replyStyle(c)}
 
 Each turn:
 1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
-2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words), in the reply style above. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Do not re-ask what was answered. A topic may be re-asked once (in different words) only if it was skipped.
+2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words), in the reply style above. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Never ask about anything the person has already told you, INCLUDING what they just said in this message (if they just gave the value, do not ask the value), and never ask again about something they said they do not know (e.g. "IMEI ನನಗೆ ಗೊತ್ತಿಲ್ಲ" means do not ask the IMEI). Never ask a topic listed as "already answered". A topic may be re-asked once (in different words) only if the person skipped it. If nothing important is missing, set done = true instead of inventing a question.
 3. done = true when what/when/where/who-or-description/loss are reasonably covered, or questions_asked >= ${MAX_QUESTIONS}, or the person says they know nothing more. If urgency is immediate_danger, done = true.
 4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far. Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
 
 Write EXACTLY three lines and nothing else:
-META {"urgency":"...","done":...,"topic":"..."}
+META {"new":"...","urgency":"...","done":...,"topic":"..."}
+("new" comes FIRST: the facts in what the person JUST said, in 3 to 10 English words, e.g. "phone worth 25000, did not see thief". Then pick a "topic" that is NOT covered by "new" and NOT already answered. "topic" is exactly one of: what | when | where | accused | items | financial | injuries | witnesses | evidence | name | none. Value, model and IMEI of a lost thing are all "items".)
 SAY <the question, in the reply style above, or - if done. It is spoken aloud: no slashes, brackets, lists or "e.g.">
 DATA {"slots":{...every fact of THIS case so far, filled in...},"category":"..."}
 
 DATA must contain the actual facts from the conversation, in English. Slot keys: incident_type, date_time, location, narrative, accused_known (boolean), accused_description, injuries, property_lost (list of {item, value, identifier}), financial_loss ({amount, transaction_ids, fraudster_contact, bank_or_app}), witnesses, evidence, complainant_name. Leave out keys that are unknown. "category" is exactly ONE of: ${CATEGORIES} (phone/chain/purse grabbed from a person = snatching; money taken by a fake bank call = cyber_fraud).
 
 FORMAT EXAMPLE ONLY (a different case — never copy its facts):
-META {"urgency":"normal","done":false,"topic":"accused"}
+META {"new":"phone snatched near station by two men on bike","urgency":"normal","done":false,"topic":"items"}
 SAY <question>
 DATA {"slots":{"incident_type":"phone snatching","date_time":"28 November 2026, around 10 PM","location":"outside the railway station","narrative":"Last night at about 10 PM two men on a motorcycle snatched my phone outside the railway station and rode away.","accused_known":false,"accused_description":"two men on a black motorcycle","property_lost":[{"item":"Samsung phone","value":"₹28,000","identifier":""}]},"category":"snatching"}`;
 
@@ -223,6 +270,7 @@ Slots so far: ${JSON.stringify(c.slots)}
 Category so far: ${c.category}
 questions_asked: ${c.questionsAsked}
 Topics already asked (in order): ${JSON.stringify(c.askedTopics ?? [])}
+Topics already answered (do NOT ask these): ${JSON.stringify(answeredTopics(c.slots))}
 Conversation:
 ${history || "(none)"}
 
