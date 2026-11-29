@@ -1,0 +1,42 @@
+# Render Blueprint — free web service built from the existing Dockerfile.
+# Render dashboard → New → Blueprint → pick this repo. Fill the "sync: false" values when asked.
+services:
+  - type: web
+    name: bayaan
+    runtime: docker
+    plan: free
+    region: singapore          # closest Render region to India
+    dockerfilePath: ./Dockerfile
+    healthCheckPath: /api/health
+    autoDeploy: true
+    envVars:
+      # Speech + AI (either one is enough)
+      - key: SARVAM_API_KEY
+        sync: false
+      - key: GROQ_API_KEY
+        sync: false
+      - key: GROQ_MODEL
+        value: openai/gpt-oss-120b
+      - key: SARVAM_LLM_MODEL
+        value: sarvam-105b
+      # Free Render has no persistent disk: without Redis, complaints vanish on every restart/sleep.
+      - key: UPSTASH_REDIS_REST_URL
+        sync: false
+      - key: UPSTASH_REDIS_REST_TOKEN
+        sync: false
+      # Public URL — set to https://<service>.onrender.com after the first deploy, then redeploy
+      # (NEXT_PUBLIC_* values are baked in at build time; Render passes env vars as Docker build args).
+      - key: NEXT_PUBLIC_APP_URL
+        sync: false
+      # Protect the public URL: access code for the app, PIN for the simulated officer desk.
+      - key: BAYAAN_ACCESS_CODE
+        sync: false
+      - key: PORTAL_OFFICER_PIN
+        sync: false
+      # Telegram (optional) — after deploy run: node scripts/set-webhook.mjs https://<service>.onrender.com
+      - key: TELEGRAM_BOT_TOKEN
+        sync: false
+      - key: NEXT_PUBLIC_TELEGRAM_BOT_USERNAME
+        sync: false
+      - key: TELEGRAM_WEBHOOK_SECRET
+        generateValue: true
