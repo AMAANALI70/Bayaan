@@ -9,8 +9,9 @@ import { Ribbon } from "@/components/Ribbon";
 import { KeyBanner } from "@/components/KeyBanner";
 import { VoiceRecorder } from "@/lib/client/recorder";
 import { enqueue, playClips, resetQueue, unlockAudio } from "@/lib/client/player";
-import { reportTrace, streamTurn, transcribePiece } from "@/lib/client/turn";
+import { ApiError, apiError, reportTrace, streamTurn, transcribePiece } from "@/lib/client/turn";
 import { t } from "@/lib/i18n";
+import { langFromBrowser, langFromCode, styleLabel } from "@/lib/language";
 import { slipLines } from "@/lib/slipLines";
 import { LANGS, type CaseSlots, type Lang, type Urgency } from "@/lib/types";
 
@@ -25,6 +26,8 @@ const SAYING: Record<Lang, string> = { hi: "आप कह रहे हैं…
 
 function friendly(e: unknown): string {
   const m = (e as Error)?.message ?? "";
+  if (e instanceof ApiError && e.code === "DAILY_LIMIT") return e.message;
+  if (e instanceof ApiError && e.status === 429) return "Too many tries in a short time. Please wait a minute, then tap the mic again.";
   if (/KEYS_NOT_SET/.test(m)) return "Key not set: this server has no SARVAM_API_KEY or GROQ_API_KEY, so Bayaan cannot listen or reply yet. Add one to .env and restart.";
   if (/fetch|network|Failed/i.test(m)) return "The connection dropped. Tap the mic and say it again.";
   if (/rate|429|providers failed/i.test(m)) return "Bayaan is busy for a few seconds. Tap the mic and say it again.";
@@ -34,7 +37,14 @@ function friendly(e: unknown): string {
 export default function Conversation() {
   const params = useSearchParams();
   const router = useRouter();
-  const lang = (["hi", "en", "kn"].includes(params.get("lang") ?? "") ? params.get("lang") : "hi") as Lang;
+  // No language menu: Bayaan greets in the browser's language, then follows whatever the person speaks.
+  const [lang, setLang] = useState<Lang>(() => langFromCode(params.get("lang")) ?? "en");
+  const [detected, setDetected] = useState<{ lang: Lang; mixed: boolean } | null>(null);
+  const langRef = useRef<Lang>(lang);
+  langRef.current = lang;
+  useEffect(() => {
+    if (!params.get("lang")) setLang(langFromBrowser(navigator.languages));
+  }, [params]);
 
   const [state, setState] = useState<VoiceState>("idle");
   const [msgs, setMsgs] = useState<Msg[]>([]);
@@ -53,6 +63,7 @@ export default function Conversation() {
   const caseId = useRef<string | null>(null);
   const recorder = useRef<VoiceRecorder | null>(null);
   const pieces = useRef<Promise<string>[]>([]);
+  const pieceLangs = useRef<(Lang | null)[]>([]); // language the server detected for each piece
   const stopping = useRef(false);
   const handsFree = useRef(true);
   const finishRef = useRef<() => void>(() => {});
@@ -100,15 +111,17 @@ export default function Conversation() {
     setLive("");
     stopping.current = false;
     pieces.current = [];
+    pieceLangs.current = [];
     const texts: string[] = [];
     const rec = new VoiceRecorder({
       onLevel: setLevel,
       onAutoStop: () => finishRef.current(),
       onChunk: (wav, i) => {
-        const p = transcribePiece(wav, lang).then((txt) => {
-          texts[i] = txt;
+        const p = transcribePiece(wav, langRef.current).then(({ text, lang: l }) => {
+          texts[i] = text;
+          pieceLangs.current[i] = l;
           setLive(texts.filter(Boolean).join(" "));
-          return txt;
+          return text;
         });
         pieces.current[i] = p;
       },
@@ -121,11 +134,14 @@ export default function Conversation() {
       setError("Bayaan needs the microphone. Allow it in the browser, or type below.");
       setState("idle");
     }
-  }, [lang]);
+  }, []);
 
   /** One streamed turn: ack plays at once, the question streams in, then its voice. */
   const runTurn = useCallback(
-    async (input: { audio?: Blob | null; prefix?: string; text?: string }, clientT: { stopAt: number; vadMs?: number; speechMs?: number; chunks?: number }) => {
+    async (
+      input: { audio?: Blob | null; prefix?: string; text?: string; langs?: (Lang | null)[] },
+      clientT: { stopAt: number; vadMs?: number; speechMs?: number; chunks?: number }
+    ) => {
       if (!caseId.current) return;
       setState("thinking");
       let traceId: string | null = null;
@@ -151,10 +167,16 @@ export default function Conversation() {
           if (ev === "heard") {
             setLive("");
             if (d.userText) setMsgs((m) => [...m, { role: "user", text: String(d.userText) }]);
+            const heardLang = langFromCode(d.lang as string);
+            if (d.userText && heardLang) {
+              // the screen switches to the language the person actually spoke
+              setLang(heardLang);
+              setDetected({ lang: heardLang, mixed: Boolean(d.mixed) });
+            }
           }
           if (ev === "ack") {
             ackText = String(d.text);
-            enqueue(d.audio as string[], ackText, lang, {
+            enqueue(d.audio as string[], ackText, langFromCode(d.lang as string) ?? langRef.current, {
               onStart: () => {
                 markSound();
                 setRibbon(ackText);
@@ -175,7 +197,7 @@ export default function Conversation() {
             if (done) void startDraft();
           }
           if (ev === "audio") {
-            enqueue((d.clips as string[]) ?? [], replyText, lang, {
+            enqueue((d.clips as string[]) ?? [], replyText, langFromCode(d.lang as string) ?? langRef.current, {
               onStart: () => {
                 markSound();
                 setRibbon(replyText);
@@ -188,7 +210,7 @@ export default function Conversation() {
           if (ev === "timing") setTiming((tm) => ({ ...(tm ?? {}), ...(d as TurnTiming) }));
         });
         // wait for the queued voice to finish before listening again
-        await enqueue([], "", lang);
+        await enqueue([], "", langRef.current);
         setProgress(1);
         if (done) await finishInterview();
         else if (handsFree.current) await listen();
@@ -198,7 +220,7 @@ export default function Conversation() {
         setState("idle");
       }
     },
-    [finishInterview, lang, listen, startDraft]
+    [finishInterview, listen, startDraft]
   );
 
   const finish = useCallback(async () => {
@@ -215,20 +237,25 @@ export default function Conversation() {
       setState("idle");
       return;
     }
-    await runTurn({ audio: rest, prefix }, { stopAt: stopAt - rec.endWaitMs, vadMs: rec.endWaitMs, speechMs: rec.speechMs, chunks: rec.chunks });
+    await runTurn(
+      { audio: rest, prefix, langs: [...pieceLangs.current] },
+      { stopAt: stopAt - rec.endWaitMs, vadMs: rec.endWaitMs, speechMs: rec.speechMs, chunks: rec.chunks }
+    );
   }, [runTurn]);
   finishRef.current = () => void finish();
 
   const ensureCase = useCallback(async () => {
     if (caseId.current) return;
-    const { id } = await fetch("/api/cases", {
+    const res = await fetch("/api/cases", {
       method: "POST",
       headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ lang }),
-    }).then((r) => r.json());
+      body: JSON.stringify({ hint: langRef.current }),
+    });
+    if (!res.ok) throw await apiError(res);
+    const { id } = await res.json();
     caseId.current = id;
     setCaseRef(id);
-  }, [lang]);
+  }, []);
 
   const begin = useCallback(async () => {
     unlockAudio();
@@ -307,8 +334,8 @@ export default function Conversation() {
     <div className="sky relative min-h-dvh" lang={lang}>
       <div className="grain pointer-events-none fixed inset-0" aria-hidden />
       <TopBar>
-        <span className="hidden h-9 items-center rounded-full border border-line px-3 text-[13px] text-text-2 sm:inline-flex">
-          {LANGS[lang].native}
+        <span className="hidden h-9 items-center rounded-full border border-line px-3 text-[13px] text-text-2 sm:inline-flex" title="Detected from your voice">
+          {detected ? styleLabel(detected.lang, detected.mixed) : "Any language · auto-detect"}
         </span>
         <SosLink />
       </TopBar>
@@ -322,7 +349,7 @@ export default function Conversation() {
 
       <main className="relative z-10 mx-auto grid max-w-[1200px] gap-10 px-5 pb-72 pt-10 sm:px-8 lg:grid-cols-[1.1fr_420px] lg:gap-16 lg:pb-16 lg:pt-16">
         <section className="min-w-0">
-          <p className="eyebrow">{started ? ASKS[lang] : LANGS[lang].native}</p>
+          <p className="eyebrow">{started ? ASKS[lang] : "ಕನ್ನಡ · हिंदी · English · or a mix"}</p>
           <Ribbon text={question} progress={started ? progress : 1} className="display mt-5 text-[clamp(34px,4.6vw,64px)]" />
           {!started && <p className="mt-6 max-w-[46ch] text-[18px] leading-relaxed text-text-2">{t("intro", lang)}</p>}
 
@@ -356,7 +383,9 @@ export default function Conversation() {
                 <span className="dot" data-on={dotOn} aria-hidden />
                 <span aria-live="polite">{status}</span>
               </span>
-              <span className="mono text-[11px] text-text-3">{LANGS[lang].sarvam}</span>
+              <span className="mono text-[11px] text-text-3">
+                {detected ? `${LANGS[detected.lang].sarvam}${detected.mixed && detected.lang !== "en" ? " + en" : ""} · auto` : "auto-detect"}
+              </span>
             </div>
             <div className="mt-3 hidden lg:block">
               <Waveform level={level} state={state} />

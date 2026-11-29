@@ -41,6 +41,7 @@ interface Trace {
   hearMs?: number;
   userText?: string;
   replyText?: string;
+  textHidden?: boolean; // public link: the words are hidden without the officer PIN
 }
 
 const TARGET = 3000;
@@ -163,7 +164,9 @@ export default function PipelinePage() {
     let stop = false;
     const tick = async () => {
       try {
-        const d = await fetch("/api/trace", { cache: "no-store" }).then((r) => r.json());
+        // the officer PIN (saved by the officer desk in this browser) unlocks the caller's words
+        const pin = sessionStorage.getItem("officer-pin") ?? "";
+        const d = await fetch("/api/trace", { cache: "no-store", headers: pin ? { "x-officer-pin": pin } : {} }).then((r) => r.json());
         if (!stop) {
           setTr(d.latest);
           setHist(d.history ?? []);
@@ -289,6 +292,11 @@ export default function PipelinePage() {
             </div>
           </div>
 
+          {tr?.textHidden && (
+            <p className="rounded-[22px] border border-[#e6e6df] bg-white p-5 text-[13px] leading-relaxed text-[#6b746d]">
+              What the caller said is hidden on the public link. Unlock the officer desk (<a className="underline" href="/portal/officer">/portal/officer</a>) in this browser to see it here.
+            </p>
+          )}
           {(tr?.userText || tr?.replyText) && (
             <div className="space-y-2 rounded-[22px] border border-[#e6e6df] bg-white p-5 text-[14px] leading-relaxed">
               {tr?.userText && (

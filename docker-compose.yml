@@ -21,7 +21,11 @@ services:
       SARVAM_LLM_MODEL: ${SARVAM_LLM_MODEL:-sarvam-105b}
       TELEGRAM_BOT_TOKEN: ${TELEGRAM_BOT_TOKEN:-}
       TELEGRAM_WEBHOOK_SECRET: ${TELEGRAM_WEBHOOK_SECRET:-}
-      PORTAL_OFFICER_PIN: ${PORTAL_OFFICER_PIN:-}
+      # simulated officer desk: a published demo PIN so judges can register the FIR (change it in .env)
+      PORTAL_OFFICER_PIN: ${PORTAL_OFFICER_PIN:-2468}
+      # daily spend caps for the whole server (0 = no limit)
+      BAYAAN_DAILY_TURNS: ${BAYAAN_DAILY_TURNS:-1500}
+      BAYAAN_DAILY_STT: ${BAYAAN_DAILY_STT:-8000}
       BAYAAN_ACCESS_CODE: ${BAYAAN_ACCESS_CODE:-}
       UPSTASH_REDIS_REST_URL: ${UPSTASH_REDIS_REST_URL:-}
       UPSTASH_REDIS_REST_TOKEN: ${UPSTASH_REDIS_REST_TOKEN:-}

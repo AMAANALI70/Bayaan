@@ -14,6 +14,7 @@ import { cachedTts, speechToText, textToSpeech } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { saveCase } from "./store";
 import { keyStatus } from "./config";
+import { isMixed, langFromText, pickTurnLang, speechLang, styleLabel } from "./language";
 import { newTrace, saveTrace } from "./trace";
 import { LANGS, type CaseSlots, type Lang } from "./types";
 
@@ -23,13 +24,26 @@ const DANGER_EN = "If you are in danger right now, please call 112 immediately. 
 const DONE_EN = "I have what I need. I am now writing your complaint.";
 const UNCLEAR_EN = "Sorry, I couldn't hear that clearly. Please say it again.";
 
-const sttName = () => (sarvamAvailable() ? "Sarvam Saaras v4" : "Groq Whisper v3");
+/** Checked, fixed sentences (never generated) in the language the person is speaking. */
+function fixedLine(kind: "done" | "danger" | "unclear", lang: Lang) {
+  if (lang === "en") return kind === "done" ? DONE_EN : kind === "danger" ? DANGER_EN : UNCLEAR_EN;
+  return FIXED[lang][kind];
+}
+
+const sttName = () => (sarvamAvailable() ? "Sarvam Saaras v4 (auto-detect)" : "Groq Whisper v3 (auto-detect)");
 const ttsName = () => (sarvamAvailable() ? "Sarvam Bulbul v4-flash" : "device voice");
 
-/** Warm the cache with the fixed phrases of a language (called when a case starts). */
-export function warmPhrases(lang: Lang) {
-  const list = lang === "en" ? [...Object.values(ACK.en), DONE_EN, DANGER_EN, UNCLEAR_EN] : [...Object.values(ACK[lang]), ...Object.values(FIXED[lang])];
-  list.forEach((t) => void cachedTts(t, lang));
+/**
+ * Warm the cache with the fixed phrases of all three languages: the person may speak any of them.
+ * The browser's language goes first; the other two follow a few seconds later so they never
+ * compete with the first real turn for the voice API. (Cached phrases are kept per server.)
+ */
+export function warmPhrases(first: Lang = "en") {
+  const warm = (lang: Lang) =>
+    [...Object.values(ACK[lang]), fixedLine("done", lang), fixedLine("danger", lang), fixedLine("unclear", lang)].forEach((t) => void cachedTts(t, lang));
+  warm(first);
+  const rest = (Object.keys(LANGS) as Lang[]).filter((l) => l !== first);
+  setTimeout(() => rest.forEach(warm), 4000).unref?.();
 }
 
 /**
@@ -39,7 +53,7 @@ export function warmPhrases(lang: Lang) {
  */
 export async function runTurnStream(
   caseId: string,
-  input: { wav?: Uint8Array; prefix?: string; text?: string },
+  input: { wav?: Uint8Array; prefix?: string; text?: string; langs?: (Lang | null)[] },
   emit: Emit
 ) {
   if (!keyStatus().ready) {
@@ -47,8 +61,7 @@ export async function runTurnStream(
     return;
   }
   const c = await mustGet(caseId);
-  const lang = c.lang;
-  const tr = newTrace(c.id, lang);
+  const tr = newTrace(c.id, c.lang);
   const t0 = Date.now();
   emit("start", { traceId: tr.id });
 
@@ -56,18 +69,34 @@ export async function runTurnStream(
   tr.stages.stt = { status: "live", provider: sttName(), detail: input.prefix ? "last piece" : "whole utterance" };
   await saveTrace(tr);
   let finalPart = "";
-  if (input.wav) finalPart = await speechToText(input.wav, lang).catch(() => "");
+  let finalLang: Lang | null = null;
+  if (input.wav) {
+    const heard = await speechToText(input.wav, c.lang).catch(() => ({ text: "", lang: null }));
+    finalPart = heard.text;
+    finalLang = heard.lang;
+  }
   const userText = [input.prefix, finalPart, input.text].filter((s) => s && s.trim()).join(" ").trim();
   const heardMs = Date.now() - t0;
+
+  // ── LANGUAGE: detected from the speech itself (no picker). The reply follows the person's language
+  // AND style: Kannada with English words is answered in the same Kannada + English mix.
+  const spoken = [...(input.langs ?? []), finalLang];
+  const lang: Lang = input.wav || spoken.some(Boolean) ? pickTurnLang(spoken, userText, c.lang) : langFromText(userText, c.lang);
+  const mixed = isMixed(userText);
+  if (userText) {
+    c.lang = lang;
+    c.mixed = mixed;
+  }
+  tr.lang = lang;
   tr.stages.stt = { status: "done", ms: heardMs, provider: sttName(), detail: input.prefix ? "last piece only" : input.wav ? "whole utterance" : "typed" };
-  tr.stages.language = { status: "done", detail: `${LANGS[lang].sarvam} · ${LANGS[lang].label}` };
+  tr.stages.language = { status: "done", detail: `${LANGS[lang].sarvam} · ${styleLabel(lang, mixed)} · auto-detected` };
   tr.userText = userText;
-  emit("heard", { userText, ms: heardMs });
+  emit("heard", { userText, ms: heardMs, lang, mixed });
 
   if (!userText) {
-    const msg = lang === "en" ? UNCLEAR_EN : FIXED[lang].unclear;
-    emit("reply", { text: msg, ack: false });
-    emit("audio", { clips: await cachedTts(msg, lang) });
+    const msg = fixedLine("unclear", lang);
+    emit("reply", { text: msg, ack: false, lang });
+    emit("audio", { clips: await cachedTts(msg, lang), lang });
     emit("state", { done: false, slots: c.slots, urgency: c.urgency, category: c.category });
     tr.stages.llm = { status: "skipped", detail: "nothing heard" };
     tr.totalMs = Date.now() - t0;
@@ -81,7 +110,7 @@ export async function runTurnStream(
   const wantsFinish = FINISH_RE.test(userText);
   const ackText = ACK[lang][first ? "sorry" : wantsFinish ? "thanks" : "ok"];
   const ackP = cachedTts(ackText, lang).then((audio) => {
-    emit("ack", { text: ackText, audio });
+    emit("ack", { text: ackText, audio, lang });
     tr.stages.shortcut = { status: "done", ms: Date.now() - t0, detail: wantsFinish ? "finish phrase · cached reply" : "cached acknowledgement" };
   });
 
@@ -101,6 +130,7 @@ export async function runTurnStream(
   let topic: string | null = null;
   let ttsP: Promise<string[]> | null = null;
   let tTts = 0;
+  let replyLang: Lang = lang;
 
   const asked = [...(c.askedTopics ?? [])];
   const decide = (meta: { urgency?: string; done?: boolean; topic?: string } | null, say: string | null) => {
@@ -109,14 +139,16 @@ export async function runTurnStream(
     const repeat = topic ? asked.filter((x) => x === topic).length >= 2 : false;
     done =
       Boolean(meta?.done) || wantsFinish || repeat || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
-    if (urgency === "immediate_danger") reply = lang === "en" ? DANGER_EN : FIXED[lang].danger;
-    else if (done) reply = lang === "en" ? DONE_EN : FIXED[lang].done;
+    if (urgency === "immediate_danger") reply = fixedLine("danger", lang);
+    else if (done) reply = fixedLine("done", lang);
     else reply = say!.replace(/^[-–\s]+/, "").trim();
     replyAtMs = Date.now() - t0;
     tTts = Date.now();
+    // the voice follows the reply's own script (a Kannada + English question gets the Kannada voice)
+    replyLang = speechLang(reply, lang);
     // fixed sentences come from the cache; a fresh question is voiced now, while DATA is still streaming
-    ttsP = done || urgency === "immediate_danger" ? cachedTts(reply, lang) : textToSpeech(reply, lang).catch(() => []);
-    emit("reply", { text: reply, done, urgency, ms: replyAtMs });
+    ttsP = done || urgency === "immediate_danger" ? cachedTts(reply, replyLang) : textToSpeech(reply, replyLang).catch(() => []);
+    emit("reply", { text: reply, done, urgency, ms: replyAtMs, lang: replyLang });
   };
 
   const tryEarly = () => {
@@ -208,7 +240,7 @@ export async function runTurnStream(
   const clips = ttsP ? await ttsP : [];
   await ackP;
   tr.stages.tts = { status: "done", ms: Date.now() - tTts, provider: clips.length ? ttsName() : "device voice" };
-  emit("audio", { clips });
+  emit("audio", { clips, lang: replyLang });
 
   tr.totalMs = Date.now() - t0;
   const timing = { heard: heardMs, firstToken: firstTokenMs, reply: replyAtMs, llm: llmMs, tts: tr.stages.tts.ms, total: tr.totalMs };

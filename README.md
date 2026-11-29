@@ -1,8 +1,14 @@
 # Bayaan — *Aap boliye. Bayaan hum likhenge.*
 
-**Voice-first police complaints for India.** Speak what happened in **Hindi, Kannada or English** (or a mix). Bayaan asks a few short spoken questions, writes a formal complaint with suggested BNS sections from a verified list, reads it back for voice corrections, gives you the words to say at the station under BNSS Section 173, files it on an e-FIR portal (simulated) and sends status updates on Telegram.
+**Voice-first police complaints for India.** Just start speaking, in **Kannada, Hindi or English, or a mix** of them. There is no language to choose: Bayaan detects the language from your voice and answers **the same way you talk** (Kannada + English gets a Kannada + English reply). It asks a few short spoken questions, writes a formal complaint with suggested BNS sections from a verified list, reads it back for voice corrections, gives you the words to say at the station under BNSS Section 173, files it on an e-FIR portal (simulated) and sends status updates on Telegram.
 
 Built for *India Runs on Voice* (Scaler × Wispr Flow), Civic services track.
+
+## Try it
+
+- **Live demo:** `https://<render-service>.onrender.com` (free tier: the first load after idle can take ~50 s)
+- **Officer desk PIN** (simulated police side, to register the FIR): **`2468`**
+- On a phone: open the link in Chrome or Safari, tap **Start speaking**, allow the microphone, and talk.
 
 ## Run it (one command)
 
@@ -10,7 +16,7 @@ Built for *India Runs on Voice* (Scaler × Wispr Flow), Civic services track.
 docker compose up --build
 ```
 
-Open **http://localhost:3000**. The app starts **without any keys**: every page works, and the voice conversation shows a "key not set" message until a key is added.
+Open **http://localhost:3000**. The app starts **without any keys**: every page works, and the voice conversation shows a "key not set" message until a key is added. The officer desk PIN is `2468` (set `PORTAL_OFFICER_PIN` to change it).
 
 To enable speech and the AI, copy `.env.example` to `.env`, set **`SARVAM_API_KEY`** and/or **`GROQ_API_KEY`**, and run `docker compose up --build` again. Complaints are kept in the `bayaan-data` Docker volume.
 
@@ -23,27 +29,52 @@ npm run dev                  # http://localhost:3000
 npm run seed                 # optional: a ready-made demo case, BAY-DEMO01
 ```
 
-## Keys (all optional to start)
+## Services: one job, one provider, one fallback
 
-| Variable | What it enables |
+| Job | Plan A | If it is costly or down → Plan B | Env vars |
+|---|---|---|---|
+| Hear (speech → text, **language auto-detected**, code-mix kept) | Sarvam Saaras v4 (`mode=codemix`, `language_code=unknown`) | Groq Whisper large-v3 (auto-detect) | `SARVAM_API_KEY`, `GROQ_API_KEY` |
+| Think (questions + facts) | Groq `openai/gpt-oss-120b`, streamed | `gpt-oss-20b` → Sarvam-105B | `GROQ_API_KEY`, `GROQ_MODEL`, `SARVAM_LLM_MODEL` |
+| Speak (text → voice, voice follows the reply's script) | Sarvam Bulbul v4-flash (`bulbul:v3` backup) | the phone's built-in voice | `SARVAM_API_KEY` |
+| Translate the letter (local copy) | Sarvam Translate | the LLM | `SARVAM_API_KEY` |
+| Store cases | Upstash Redis (hosts without a disk, e.g. Render) | local file `.data/db.json` | `UPSTASH_REDIS_REST_URL/TOKEN` |
+| Status updates | Telegram bot (webhook on the server) | the `/track` page | `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME`, `TELEGRAM_WEBHOOK_SECRET` |
+
+Where each decision lives: language detection in `lib/language.ts` (nowhere else), speech in `lib/sarvam.ts` + `lib/groq.ts`, the model chain in `lib/llm.ts`, storage in `lib/store.ts`, limits in `lib/security.ts` + `lib/budget.ts`.
+
+### Where it runs
+
+| Place | For | Notes |
+|---|---|---|
+| **Render** (`render.yaml`) | the public demo link | no access code; protected by rate limits + daily caps; set Upstash; Telegram uses the webhook |
+| **Docker** (`docker compose up`) | judges running it locally | starts without keys; officer PIN `2468` |
+| **Local + Cloudflare tunnel** (`npm run tunnel`) | private phone testing | refuses to start without `BAYAAN_ACCESS_CODE` |
+
+One Telegram bot can deliver to only one place: the **webhook** (`node scripts/set-webhook.mjs <url>`) for Render, or **polling** (`node scripts/telegram-poll.mjs`) for local runs. Never both at once; re-run `set-webhook` when you switch.
+
+## Keys and settings (all optional to start)
+
+| Variable | What it does |
 |---|---|
-| `SARVAM_API_KEY` | Indian-language speech-to-text (Saaras v4), voices (Bulbul v4-flash), translation, backup LLM |
-| `GROQ_API_KEY` | Main LLM (`openai/gpt-oss-120b`, falls back to `gpt-oss-20b`) and Whisper speech-to-text fallback |
+| `SARVAM_API_KEY` | Speech-to-text with language detection, voices, translation, backup LLM |
+| `GROQ_API_KEY` | Main LLM and the Whisper speech-to-text fallback |
 | `TELEGRAM_BOT_TOKEN`, `NEXT_PUBLIC_TELEGRAM_BOT_USERNAME` | Status updates on Telegram (create a bot with @BotFather) |
-| `BAYAAN_ACCESS_CODE` | Optional access code, for exposing the app on a public URL (strongly recommended there) |
-| `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk. **Required in production**: without it the officer desk stays locked, because it lists personal details |
-| `UPSTASH_REDIS_REST_URL/TOKEN` | Shared storage for serverless hosting (local runs use a file) |
+| `PORTAL_OFFICER_PIN` | PIN for the simulated officer desk (demo default `2468`). In production a blank PIN keeps the desk locked |
+| `BAYAAN_DAILY_TURNS`, `BAYAAN_DAILY_STT` | Daily caps for the whole server (default 1500 turns, 8000 speech pieces; `0` = no limit) |
+| `BAYAAN_ACCESS_CODE` | Leave **empty** for the public demo. Only for private tunnels |
+| `UPSTASH_REDIS_REST_URL/TOKEN` | Shared storage and shared limits (required on Render: it has no disk) |
 
 ### Security
 
 - No public endpoint lists complaints; the officer inbox needs the officer PIN.
-- The access-code cookie holds a hash of the code, and code/PIN guesses are rate-limited per IP.
-- AI and speech endpoints are rate-limited per IP so a leaked link cannot drain API credits.
+- The pipeline dashboard shows timings publicly, but **what callers said is shown only with the officer PIN**.
+- AI and speech endpoints are rate-limited per IP (using the edge proxy's client-IP header, which a script cannot fake), and a **daily cap for the whole server** stops anyone from draining the API credits.
+- The access-code cookie holds a hash of the code; code/PIN guesses are rate-limited.
 - Complaint IDs are cryptographically random; security headers (no framing, nosniff, HSTS, microphone-only permissions) are set on every response.
 
 ## Deploy on Render (free)
 
-`render.yaml` is a Render Blueprint: Render dashboard → New → Blueprint → this repo, then fill in the keys. The free plan has no persistent disk, so set the Upstash Redis values, and set `NEXT_PUBLIC_APP_URL` to the `onrender.com` address once it is known.
+`render.yaml` is a Render Blueprint: Render dashboard → New → Blueprint → this repo, then fill in the keys. Set the Upstash Redis values (no disk on the free plan), set `NEXT_PUBLIC_APP_URL` to the `onrender.com` address once it is known and redeploy, then run `node scripts/set-webhook.mjs https://<service>.onrender.com` for Telegram.
 
 Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs out of credits it is skipped automatically: speech-to-text falls back to Groq Whisper, and voice to the device's own speech.
 
@@ -52,7 +83,7 @@ Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs
 | URL | What |
 |---|---|
 | `/` | Landing page with a live demo |
-| `/case?lang=hi` (or `kn`, `en`) | The voice conversation |
+| `/case` | The voice conversation (language detected from speech) |
 | `/complaint/BAY-XXXXXX` | Read-back, voice correction, the letter in two languages, rights, filing, Telegram QR, PDF |
 | `/track` | Complaint status |
 | `/pipeline` | Live pipeline dashboard: every stage of the last turn with timings, against a 3-second target |
@@ -60,9 +91,9 @@ Either Sarvam or Groq alone is enough for a working conversation. If Sarvam runs
 
 ## How a turn stays under 3 seconds
 
-1. While the person speaks, the browser cuts the audio at natural pauses and transcribes each piece right away (`/api/stt`), so only the last second or two is left when they stop.
-2. `/api/turn-stream` (server-sent events) plays a cached acknowledgement at once ("ठीक है", "ಸರಿ").
-3. The LLM streams token by token in a fixed `META / SAY / DATA` format: as soon as the spoken question (`SAY`) is complete, text-to-speech starts while the structured facts (`DATA`) are still streaming.
+1. While the person speaks, the browser cuts the audio at natural pauses and transcribes each piece right away (`/api/stt`), so only the last second or two is left when they stop. Each piece also reports its language.
+2. `/api/turn-stream` (server-sent events) decides the language by a vote over the pieces and plays a cached acknowledgement in that language at once ("ಸರಿ", "ठीक है", "Okay").
+3. The LLM streams token by token in a fixed `META / SAY / DATA` format, replying in the person's language and style: as soon as the spoken question (`SAY`) is complete, text-to-speech starts while the structured facts (`DATA`) are still streaming.
 4. Drafting the complaint starts while the last line is still being spoken.
 
 Measured on our test runs: median **1.4 s**, worst **2.2 s** per turn.
@@ -70,21 +101,21 @@ Measured on our test runs: median **1.4 s**, worst **2.2 s** per turn.
 ## Architecture
 
 ```
-Browser (Next.js) ── pieces of speech ──► /api/stt ──► Sarvam Saaras v4 (Whisper fallback)
-        │
-        └─ last piece + prefix ──► /api/turn-stream (SSE)
-              ├─ cached acknowledgement voice (no LLM)
-              ├─ Groq gpt-oss, streamed ─► SAY line ─► Sarvam Bulbul v4-flash
+Phone browser ── pieces of speech ──► /api/stt ──► Sarvam Saaras v4, auto-detect + code-mix (Whisper fallback)
+        │                                              └─ text + language per piece
+        └─ last piece + prefix + languages ──► /api/turn-stream (SSE)
+              ├─ language vote → cached acknowledgement voice (no LLM)
+              ├─ Groq gpt-oss, streamed, same language & mix ─► SAY line ─► Sarvam Bulbul v4-flash
               └─ DATA ─► facts saved to the case
-/api/draft ─► LLM + verified BNS list ─► letter in two languages
+/api/draft ─► LLM + verified BNS list ─► letter in English + the person's language
 /api/portal/complaints ─► acknowledgement ─► officer actions ─► Telegram push
 ```
 
-Key files: `lib/turnStream.ts` (streamed turn), `lib/client/recorder.ts` (pause-cut recording), `lib/prompts.ts`, `lib/legal.ts` (verified sections), `lib/trace.ts` (pipeline dashboard), `app/case/Conversation.tsx`.
+Key files: `lib/language.ts` (language + code-mix detection), `lib/turnStream.ts` (streamed turn), `lib/client/recorder.ts` (pause-cut recording), `lib/prompts.ts`, `lib/legal.ts` (verified sections), `lib/trace.ts` (pipeline dashboard), `app/case/Conversation.tsx`.
 
-## Phone testing
+## Phone testing (private)
 
-The microphone needs HTTPS. Set `BAYAAN_ACCESS_CODE`, run `npm run dev`, then `npm run tunnel` (Cloudflare quick tunnel; it refuses to start unless the access code is enforced) and open the `https://….trycloudflare.com` address on the phone.
+The microphone needs HTTPS. Set `BAYAAN_ACCESS_CODE`, run `npm run dev`, then `npm run tunnel` (Cloudflare quick tunnel; it refuses to start unless the access code is enforced) and open the `https://….trycloudflare.com` address on the phone. For the public demo, use the Render link instead.
 
 ---
 

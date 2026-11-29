@@ -120,7 +120,8 @@ export interface CaseRecord {
   id: string;
   createdAt: number;
   updatedAt: number;
-  lang: Lang;
+  lang: Lang; // detected from the person's speech (updated every turn), never picked from a menu
+  mixed?: boolean; // the person mixes their language with English, so Bayaan replies in the same mix
   category: Category;
   urgency: Urgency;
   slots: CaseSlots;

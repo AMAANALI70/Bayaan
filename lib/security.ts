@@ -20,9 +20,19 @@ export function safeEqual(a: string, b: string): boolean {
   return diff === 0;
 }
 
-/** Client IP as seen behind Render's proxy. */
+/**
+ * Client IP for rate limiting.
+ * The first X-Forwarded-For entry is written by the client, so a script could fake a new IP on every
+ * request. Headers set by the edge proxy are preferred (Cloudflare, which sits in front of Render, sets
+ * cf-connecting-ip and overwrites any fake one). CLIENT_IP_HEADER can name a different trusted header.
+ * The daily budget in lib/budget.ts still caps total spend even if an IP is faked.
+ */
 export function clientIp(req: Request): string {
-  return req.headers.get("x-forwarded-for")?.split(",")[0]?.trim() || req.headers.get("x-real-ip") || "unknown";
+  const h = req.headers;
+  const custom = process.env.CLIENT_IP_HEADER;
+  const trusted = (custom && h.get(custom)) || h.get("cf-connecting-ip") || h.get("true-client-ip");
+  if (trusted) return trusted.split(",")[0].trim();
+  return h.get("x-forwarded-for")?.split(",")[0]?.trim() || h.get("x-real-ip") || "unknown";
 }
 
 // ---------- in-memory fixed-window rate limiter (one Render instance, so memory is enough) ----------
@@ -66,6 +76,13 @@ export function officerAuth(req: Request): Response | null {
     return Response.json({ error: "Invalid officer PIN" }, { status: 401 });
   }
   return null;
+}
+
+/** True when the request carries the officer PIN (or no PIN is needed: local development without one). */
+export function hasOfficerPin(req: Request): boolean {
+  const pin = process.env.PORTAL_OFFICER_PIN;
+  if (!pin) return process.env.NODE_ENV !== "production";
+  return safeEqual(req.headers.get("x-officer-pin") ?? "", pin);
 }
 
 /** Only allow same-site relative paths as a post-login redirect (blocks //evil.com and https://evil.com). */

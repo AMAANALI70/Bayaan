@@ -4,11 +4,10 @@ import path from "path";
 import type { CaseRecord } from "./types";
 
 /**
- * Case storage.
- * - Production (Vercel): Upstash Redis via REST (UPSTASH_REDIS_REST_URL/TOKEN or the
- *   KV_REST_API_URL/TOKEN names the Vercel marketplace integration sets).
- * - Local dev: a JSON file in .data/ so the app, the mock portal and the Telegram
- *   bot all see the same cases.
+ * Case storage — exactly one backend is active:
+ * - UPSTASH_REDIS_REST_URL/TOKEN set (Render, any host without a persistent disk): Upstash Redis via REST.
+ *   (KV_REST_API_URL/TOKEN, the names Vercel's marketplace uses, also work.)
+ * - Not set (local dev, docker compose with its volume): a JSON file in .data/.
  */
 
 const REDIS_URL = process.env.UPSTASH_REDIS_REST_URL || process.env.KV_REST_API_URL;
@@ -106,6 +105,22 @@ export async function kvSet(key: string, value: unknown, ttlSeconds = 3600): Pro
   const raw = JSON.stringify(value);
   mem.set(key, raw);
   if (useRedis) await redis(["SET", `kv:${key}`, raw, "EX", ttlSeconds]).catch(() => {});
+}
+
+/** Atomic counter (daily budgets). Shared through Redis when configured, else per server process. */
+export async function kvIncr(key: string, ttlSeconds: number): Promise<number> {
+  if (useRedis) {
+    try {
+      const n = await redis<number>(["INCR", `kv:${key}`]);
+      if (n === 1) await redis(["EXPIRE", `kv:${key}`, ttlSeconds]);
+      return n;
+    } catch {
+      /* fall back to memory */
+    }
+  }
+  const n = Number(mem.get(key) ?? "0") + 1;
+  mem.set(key, String(n));
+  return n;
 }
 
 export async function kvGet<T>(key: string): Promise<T | null> {

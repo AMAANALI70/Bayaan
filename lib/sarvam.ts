@@ -2,14 +2,16 @@ import "server-only";
 import { LANGS, type Lang } from "./types";
 import { splitWav } from "./wav";
 import { groqTranscribe } from "./groq";
+import { langFromCode, pickTurnLang, type Heard } from "./language";
 import { chatJSON } from "./llm";
 import { reportSarvamFailure, sarvamAvailable } from "./sarvamStatus";
 
 /**
- * Speech + language layer.
- *   STT:       Sarvam saaras:v4  → fallback Groq Whisper
- *   Translate: Sarvam translate  → fallback LLM translation
- *   TTS:       Sarvam bulbul:v3  → fallback [] (client uses the phone's built-in voice)
+ * Speech + language layer (Sarvam is the only provider called from this file, plus its fallbacks).
+ *   STT:       Sarvam saaras:v4, auto-detect + code-mix   → fallback Groq Whisper (lib/groq.ts)
+ *   Translate: Sarvam translate                            → fallback LLM translation (lib/llm.ts)
+ *   TTS:       Sarvam bulbul:v4-flash (v3 "kavya" backup)  → fallback [] (the phone's built-in voice)
+ * Which language a piece of text is in is decided in lib/language.ts, nowhere else.
  */
 
 const BASE = "https://api.sarvam.ai";
@@ -33,29 +35,36 @@ async function sarvamFetch(path: string, init: RequestInit): Promise<Response> {
 }
 
 // ---------------- Speech to text ----------------
-async function sarvamSttOne(wav: Uint8Array, lang: Lang): Promise<string> {
+export type { Heard };
+
+/**
+ * language_code "unknown" = Sarvam detects Hindi / Kannada / English by itself.
+ * mode "codemix" = mixed speech stays mixed: "ನಾವು … lock break ಆಗಿತ್ತು", "कल रात station के बाहर".
+ */
+async function sarvamSttOne(wav: Uint8Array): Promise<Heard> {
   const form = new FormData();
   form.append("file", new Blob([wav as BlobPart], { type: "audio/wav" }), "audio.wav");
   form.append("model", STT_MODEL);
-  if (STT_MODEL.startsWith("saaras")) form.append("mode", "transcribe");
-  form.append("language_code", LANGS[lang].sarvam);
+  if (STT_MODEL.startsWith("saaras")) form.append("mode", "codemix");
+  form.append("language_code", "unknown");
   const res = await sarvamFetch("/speech-to-text", { method: "POST", body: form });
   const data = await res.json();
-  return (data.transcript ?? "").trim();
+  return { text: (data.transcript ?? "").trim(), lang: langFromCode(data.language_code) };
 }
 
-/** Transcribe a 16 kHz mono PCM WAV of any length. */
-export async function speechToText(wav: Uint8Array, lang: Lang): Promise<string> {
+/** Transcribe a 16 kHz mono PCM WAV of any length. `hint` is only used if Whisper has to guess. */
+export async function speechToText(wav: Uint8Array, hint?: Lang): Promise<Heard> {
   if (sarvamAvailable()) {
     try {
       const chunks = splitWav(wav, STT_CHUNK_SECONDS);
-      const parts = await Promise.all(chunks.map((c) => sarvamSttOne(c, lang)));
-      return parts.filter(Boolean).join(" ").trim();
+      const parts = await Promise.all(chunks.map((c) => sarvamSttOne(c)));
+      const text = parts.map((p) => p.text).filter(Boolean).join(" ").trim();
+      return { text, lang: pickTurnLang(parts.map((p) => p.lang), text, hint ?? "en") };
     } catch (e) {
       console.warn("[stt] Sarvam failed, using Groq Whisper:", (e as Error).message);
     }
   }
-  return groqTranscribe(wav, lang);
+  return groqTranscribe(wav, hint);
 }
 
 // ---------------- Translation ----------------

@@ -4,6 +4,7 @@ import { candidateSections, isKnownSection } from "./legal";
 import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN } from "./prompts";
 import { speechToText, textToSpeech, translate, translateFields } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
+import { isMixed, langFromText, speechLang } from "./language";
 import { getCase, newCaseId, saveCase } from "./store";
 import { notifyCase } from "./telegram";
 import { markCaseStage } from "./trace";
@@ -100,7 +101,13 @@ export interface TurnResult {
 export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: string }): Promise<TurnResult> {
   const c = await mustGet(caseId);
   const t0 = Date.now();
-  const userText = input.wav ? await speechToText(input.wav, c.lang) : (input.text ?? "").trim();
+  const heard = input.wav ? await speechToText(input.wav, c.lang) : { text: (input.text ?? "").trim(), lang: null };
+  const userText = heard.text;
+  if (userText) {
+    // language and code-mixing are detected from what was said (lib/language.ts), never picked
+    c.lang = heard.lang ?? langFromText(userText, c.lang);
+    c.mixed = isMixed(userText);
+  }
   const tHeard = Date.now();
   if (!userText) {
     const msg = c.lang === "en" ? "Sorry, I couldn't hear that clearly. Please say it again." : FIXED[c.lang].unclear;
@@ -164,7 +171,7 @@ export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: 
   c.interviewDone = done;
   await saveCase(c);
   const tUnderstood = Date.now();
-  const audio = await safeTts(reply, c.lang);
+  const audio = await safeTts(reply, speechLang(reply, c.lang));
   const timing = { heard: tHeard - t0, understood: tUnderstood - tHeard, spoken: Date.now() - tUnderstood };
 
   return { caseId, userText, assistantText: reply, audio, done, urgency: c.urgency, category: c.category, provider, slots: c.slots, timing };
@@ -285,17 +292,20 @@ export async function ensureLocal(caseId: string): Promise<CaseRecord> {
 /** Spoken correction on the review screen → patch slots → redraft. */
 export async function applyCorrection(caseId: string, input: { wav?: Uint8Array; text?: string }) {
   const c = await mustGet(caseId);
-  const said = input.wav ? await speechToText(input.wav, c.lang) : (input.text ?? "").trim();
+  const heard = input.wav ? await speechToText(input.wav, c.lang) : { text: (input.text ?? "").trim(), lang: null };
+  const said = heard.text;
   if (!said) throw new Error("Could not hear the correction");
-  const saidEn = await translate(said, c.lang, "en");
-  const { data } = await chatJSON<{ slots: CaseSlots; category: string; ack_en: string }>(correctionMessages(c, saidEn));
+  // the correction may come in any language or mix; the model reads it directly and confirms the same way
+  const style = { lang: heard.lang ?? langFromText(said, c.lang), mixed: isMixed(said) };
+  const { data } = await chatJSON<{ slots: CaseSlots; category: string; ack_en: string; ack_local?: string }>(correctionMessages(c, said, style));
   c.slots = mergeSlots(c.slots, data.slots);
   c.category = asCategory(data.category, c.category);
-  c.turns.push({ role: "user", text: said, text_en: saidEn, at: Date.now() });
+  c.turns.push({ role: "user", text: said, at: Date.now() });
   await saveCase(c);
   const updated = await buildDraft(caseId);
-  const ack = await localize(data.ack_en || "Updated.", c.lang);
-  return { case: updated, said, ack, audio: await safeTts(ack, c.lang) };
+  const ack = (style.lang === "en" ? data.ack_en : data.ack_local) || (await localize(data.ack_en || "Updated.", style.lang));
+  const ackLang = speechLang(ack, style.lang);
+  return { case: updated, said, ack, ackLang, audio: await safeTts(ack, ackLang) };
 }
 
 export async function updateContact(caseId: string, contact: { name?: string; phone?: string; address?: string }) {

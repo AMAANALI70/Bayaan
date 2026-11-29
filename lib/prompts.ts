@@ -8,6 +8,31 @@ export const LANG_NAME: Record<CaseRecord["lang"], string> = {
   kn: "Kannada (Kannada script)",
 };
 
+const SCRIPT: Record<CaseRecord["lang"], string> = { hi: "Devanagari", kn: "Kannada", en: "English (Latin)" };
+
+/**
+ * How Bayaan should speak back: the same language AND the same style the person used.
+ * Native words go in their own script and English words in English letters, so the voice reads both naturally.
+ */
+const MIX_EXAMPLES: Record<"hi" | "kn", string> = {
+  hi: `"अच्छा, bike का number याद है?" · "phone कितने का था?" · "ये किस time हुआ?"`,
+  kn: `"ಸರಿ, ಎಷ್ಟು grams gold ಇತ್ತು?" · "ನೀವು ಯಾವ time ಗೆ ಮನೆಗೆ ಬಂದ್ರಿ?" · "lock ಹೇಗೆ break ಆಗಿತ್ತು?"`,
+};
+
+export function replyStyle(c: Pick<CaseRecord, "lang" | "mixed">): string {
+  const name = LANG_NAME[c.lang];
+  const lang = name.split(" ")[0];
+  if (c.lang === "en") {
+    return "The person is speaking English. Reply in simple, warm Indian English.";
+  }
+  const script = `Always write ${lang} words in ${SCRIPT[c.lang]} script, even if the person typed in English letters (romanised ${lang}); the voice can only read ${lang} in its own script.`;
+  const casual = c.lang === "kn" ? "Use everyday spoken Kannada (e.g. ಬಂದ್ರಿ, ಗೊತ್ತಾಯ್ತು), not formal written Kannada." : "Use everyday spoken Hindi, not formal or Sanskritised Hindi.";
+  if (c.mixed) {
+    return `The person speaks ${lang} mixed with English words, the way most people talk. Reply in the SAME mix: ${lang} sentence structure, with everyday words in English, especially the ones they used (phone, bike, lock, gold, cash, station, time, number). Do not translate those English words into ${lang}, and do not switch fully to English. English words stay in English letters. ${script} ${casual} Examples of the right style: ${MIX_EXAMPLES[c.lang]}`;
+  }
+  return `The person is speaking ${lang}. Reply in simple, natural, spoken ${lang}, how a kind local person talks. Keep common words like FIR, police, phone, UPI as they are. ${script} ${casual}`;
+}
+
 export const CATEGORIES =
   "theft | snatching | robbery | burglary | assault | threat | cyber_fraud | cheating | harassment_women | stalking | domestic_violence | property_damage | trespass | missing_person | kidnapping | other";
 
@@ -32,7 +57,7 @@ Your job each turn:
 5. "ack_en": ONLY when questions_asked is 0, a very short empathetic acknowledgement (max 10 words), e.g. "I'm sorry this happened." After that, use a 1–3 word neutral acknowledgement like "Okay." / "Got it." or "" — never repeat sympathy lines.
 Do not repeat a question the person already answered. If they skipped it, you may ask it once more in different words; after that treat it as unknown.
 If urgency is immediate_danger: set done true and ack_en must tell them to call 112 immediately.
-6. The person's language is ${LANG_NAME[c.lang]}. Their message may be in that language, English, or mixed — understand it directly. Also give "ack_local" and "next_question_local": the same text in simple, natural, spoken ${LANG_NAME[c.lang]} (how a kind local person would say it, not a literal translation).
+6. The person's language (detected from their voice) is ${LANG_NAME[c.lang]}${c.mixed ? ", mixed with English" : ""}. Understand any mix directly. Also give "ack_local" and "next_question_local": the same text, said the way the person talks. ${replyStyle(c)}
 
 Return ONLY a JSON object:
 {
@@ -69,17 +94,19 @@ PERSON's latest message: """${latestEn}"""`;
   ];
 }
 
-export function correctionMessages(c: CaseRecord, correctionEn: string) {
+export function correctionMessages(c: CaseRecord, correction: string, style: Pick<CaseRecord, "lang" | "mixed">) {
   return [
     {
       role: "system" as const,
       content: `You update a police-complaint case record based on a spoken correction from the complainant.
+The correction may be in Hindi, Kannada, English or a mix; understand it directly. Slots stay in English.
 Apply the correction precisely to the slots (and rewrite "narrative" accordingly). Do not change anything else. Never invent facts.
-Return ONLY JSON: { "slots": <full updated slots object, same shape as input>, "category": one of [${CATEGORIES}], "ack_en": "<max 12 words confirming what changed>" }`,
+"ack_en": max 12 words in English confirming what changed. "ack_local": the same confirmation said the way the person talks. ${replyStyle(style)}
+Return ONLY JSON: { "slots": <full updated slots object, same shape as input>, "category": one of [${CATEGORIES}], "ack_en": string, "ack_local": string }`,
     },
     {
       role: "user" as const,
-      content: `Current slots: ${JSON.stringify(c.slots)}\nCategory: ${c.category}\nCorrection (English): """${correctionEn}"""`,
+      content: `Current slots: ${JSON.stringify(c.slots)}\nCategory: ${c.category}\nCorrection: """${correction}"""`,
     },
   ];
 }
@@ -168,17 +195,18 @@ export const RIGHTS_LOCAL: Record<"hi" | "kn", string[]> = {
 export function interviewStreamMessages(c: CaseRecord, latest: string) {
   const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking. The person may be scared or not very literate. Be calm and brief.
 
-The person speaks ${LANG_NAME[c.lang]} (possibly mixed with English). Understand it directly.
+The person may speak Hindi, Kannada or English, or mix them; the language was detected from their voice. Understand it directly.
+${replyStyle(c)}
 
 Each turn:
 1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
-2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words) in simple, natural ${LANG_NAME[c.lang]}. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Do not re-ask what was answered. A topic may be re-asked once (in different words) only if it was skipped.
+2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words), in the reply style above. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Do not re-ask what was answered. A topic may be re-asked once (in different words) only if it was skipped.
 3. done = true when what/when/where/who-or-description/loss are reasonably covered, or questions_asked >= ${MAX_QUESTIONS}, or the person says they know nothing more. If urgency is immediate_danger, done = true.
 4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far. Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
 
 Write EXACTLY three lines and nothing else:
 META {"urgency":"...","done":...,"topic":"..."}
-SAY <the question in ${LANG_NAME[c.lang]}, or - if done>
+SAY <the question, in the reply style above, or - if done. It is spoken aloud: no slashes, brackets, lists or "e.g.">
 DATA {"slots":{...every fact of THIS case so far, filled in...},"category":"..."}
 
 DATA must contain the actual facts from the conversation, in English. Slot keys: incident_type, date_time, location, narrative, accused_known (boolean), accused_description, injuries, property_lost (list of {item, value, identifier}), financial_loss ({amount, transaction_ids, fraudster_contact, bank_or_app}), witnesses, evidence, complainant_name. Leave out keys that are unknown. "category" is exactly ONE of: ${CATEGORIES} (phone/chain/purse grabbed from a person = snatching; money taken by a fake bank call = cyber_fraud).

@@ -9,29 +9,22 @@ import { VoiceToFir } from "./VoiceToFir";
 import { Chapters } from "./Chapters";
 import { KeyBanner } from "@/components/KeyBanner";
 
-const LANGS = [
-  { code: "hi", label: "हिंदी" },
-  { code: "kn", label: "ಕನ್ನಡ" },
-  { code: "en", label: "English" },
-];
-
+/** One button: no language menu. Bayaan detects Kannada, Hindi, English or a mix from the voice. */
 function SpeakIn({ size = "lg" }: { size?: "lg" | "md" }) {
   return (
-    <div className="flex flex-wrap items-center gap-2">
-      <span className={`mr-1 text-text-2 ${size === "lg" ? "text-[15px]" : "text-[14px]"}`}>Speak in</span>
-      {LANGS.map((l, i) => (
-        <Link
-          key={l.code}
-          href={`/case?lang=${l.code}`}
-          lang={l.code}
-          className={`press group inline-flex items-center gap-2 rounded-full font-medium ${
-            size === "lg" ? "h-12 px-5 text-[16px]" : "h-11 px-4 text-[15px]"
-          } ${i === 0 ? "btn-primary" : "btn-ghost hover:bg-text hover:text-night"}`}
-        >
-          {l.label}
-          <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" aria-hidden />
-        </Link>
-      ))}
+    <div className="flex flex-wrap items-center gap-3">
+      <Link
+        href="/case"
+        className={`press group btn-primary inline-flex items-center gap-2 rounded-full font-medium ${
+          size === "lg" ? "h-12 px-6 text-[16px]" : "h-11 px-5 text-[15px]"
+        }`}
+      >
+        Start speaking
+        <ArrowRight size={16} className="transition-transform group-hover:translate-x-0.5" aria-hidden />
+      </Link>
+      <span className={`text-text-2 ${size === "lg" ? "text-[15px]" : "text-[14px]"}`}>
+        in <span lang="kn">ಕನ್ನಡ</span>, <span lang="hi">हिंदी</span>, English, or a mix. No language to choose.
+      </span>
     </div>
   );
 }
@@ -72,7 +65,7 @@ export function Landing() {
           </nav>
           <div className="flex items-center gap-2">
             <SosLink />
-            <Link href="/case?lang=hi" className="press btn-primary hidden h-10 items-center rounded-full px-4 text-[14px] font-medium sm:inline-flex">
+            <Link href="/case" className="press btn-primary hidden h-10 items-center rounded-full px-4 text-[14px] font-medium sm:inline-flex">
               Start speaking
             </Link>
           </div>
@@ -156,12 +149,12 @@ export function Landing() {
             <div className="grid gap-3 sm:grid-cols-3">
               {[
                 ["नमस्ते", "hi-IN", "Hindi and Hinglish", "hi"],
-                ["ನಮಸ್ಕಾರ", "kn-IN", "Kannada", "kn"],
+                ["ನಮಸ್ಕಾರ", "kn-IN", "Kannada and Kannada + English", "kn"],
                 ["Hello", "en-IN", "Indian English", "en"],
               ].map(([g, code, name, l]) => (
                 <Link
                   key={code}
-                  href={`/case?lang=${l}`}
+                  href="/case"
                   className="press group rounded-[24px] border border-line p-6 hover:border-amber/50 hover:bg-forest/30"
                 >
                   <p lang={l} className="display text-[clamp(40px,4.6vw,60px)] group-hover:text-amber">
