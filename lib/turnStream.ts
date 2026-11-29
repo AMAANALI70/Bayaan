@@ -9,8 +9,8 @@ import {
   mustGet,
 } from "./caseflow";
 import { chatJSON, chatStream, extractJson } from "./llm";
-import { MAX_QUESTIONS, canonicalTopic, interviewMessages, interviewStreamMessages, topicAnswered } from "./prompts";
-import { cachedTts, speechToText, textToSpeech } from "./sarvam";
+import { KANNADA_VIA_ENGLISH, MAX_QUESTIONS, canonicalTopic, interviewMessages, interviewStreamMessages, topicAnswered } from "./prompts";
+import { cachedTts, speechToText, spokenKannada, textToSpeech } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { saveCase } from "./store";
 import { keyStatus } from "./config";
@@ -133,6 +133,10 @@ export async function runTurnStream(
   let ttsP: Promise<string[]> | null = null;
   let tTts = 0;
   let replyLang: Lang = lang;
+  let decided = false;
+  let replyEn: string | null = null; // the English question, when Kannada wording is made from it
+  let replyReady: Promise<void> = Promise.resolve();
+  let knDetail = "";
 
   const asked = [...(c.askedTopics ?? [])];
   const decide = (meta: { urgency?: string; done?: boolean; topic?: string } | null, say: string | null) => {
@@ -143,24 +147,39 @@ export async function runTurnStream(
     // ...or the very same question again, word for word (the model sometimes labels it with another topic)
     const norm = (s: string) => s.toLowerCase().replace(/[^\p{L}\p{N}]+/gu, "");
     // (saved assistant turns are "<ack> <question>", so compare the end)
-    const sameAsBefore = Boolean(say && norm(say)) && c.turns.some((t) => t.role === "assistant" && norm(t.text).endsWith(norm(say!)));
+    const sameAsBefore =
+      Boolean(say && norm(say)) && c.turns.some((t) => t.role === "assistant" && (norm(t.text).endsWith(norm(say!)) || norm(t.text_en ?? "").endsWith(norm(say!))));
     const repeat = times >= 2 || (times >= 1 && topicAnswered(topic, c.slots)) || sameAsBefore;
     done =
       Boolean(meta?.done) || wantsFinish || repeat || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
-    if (urgency === "immediate_danger") reply = fixedLine("danger", lang);
-    else if (done) reply = fixedLine("done", lang);
-    else reply = say!.replace(/^[-–\s]+/, "").trim();
-    replyAtMs = Date.now() - t0;
-    tTts = Date.now();
-    // the voice follows the reply's own script (a Kannada + English question gets the Kannada voice)
-    replyLang = speechLang(reply, lang);
-    // fixed sentences come from the cache; a fresh question is voiced now, while DATA is still streaming
-    ttsP = done || urgency === "immediate_danger" ? cachedTts(reply, replyLang) : textToSpeech(reply, replyLang).catch(() => []);
-    emit("reply", { text: reply, done, urgency, ms: replyAtMs, lang: replyLang });
+    decided = true;
+    const fixed = urgency === "immediate_danger" ? fixedLine("danger", lang) : done ? fixedLine("done", lang) : null;
+    const question = fixed ?? say!.replace(/^[-–\s]+/, "").trim();
+    const speak = (text: string) => {
+      reply = text;
+      replyAtMs = Date.now() - t0;
+      tTts = Date.now();
+      // the voice follows the reply's own script (a Kannada + English question gets the Kannada voice)
+      replyLang = speechLang(reply, lang);
+      // fixed sentences come from the cache; a fresh question is voiced now, while DATA is still streaming
+      ttsP = fixed ? cachedTts(reply, replyLang) : textToSpeech(reply, replyLang).catch(() => []);
+      emit("reply", { text: reply, done, urgency, ms: replyAtMs, lang: replyLang });
+    };
+    if (!fixed && lang === "kn" && KANNADA_VIA_ENGLISH) {
+      // the model wrote the question in English: turn it into natural spoken Kannada (~0.3 s)
+      replyEn = question;
+      const tK = Date.now();
+      replyReady = spokenKannada(question).then(({ text, via }) => {
+        knDetail = `spoken Kannada via ${via} · ${Date.now() - tK} ms`;
+        speak(text);
+      });
+    } else {
+      speak(question);
+    }
   };
 
   const tryEarly = () => {
-    if (reply !== null) return;
+    if (decided) return;
     const lines = buf.split("\n");
     const sayIdx = lines.findIndex((l) => l.trimStart().startsWith("SAY"));
     if (sayIdx < 0 || lines.length <= sayIdx + 1) return; // SAY line not finished yet
@@ -184,7 +203,7 @@ export async function runTurnStream(
   } catch (e) {
     console.warn("[turn] stream failed:", (e as Error).message);
   }
-  if (reply === null && buf.includes("SAY")) {
+  if (!decided && buf.includes("SAY")) {
     buf += "\n";
     tryEarly();
   }
@@ -203,7 +222,7 @@ export async function runTurnStream(
   }
 
   // Fallback: the stream broke or the format was not followed → one plain JSON call
-  if (reply === null || !slots) {
+  if (!decided || !slots) {
     tr.stages.guards = { status: "done", detail: "format fallback used" };
     const { data, provider: p } = await chatJSON<{
       slots: Partial<CaseSlots>;
@@ -217,10 +236,21 @@ export async function runTurnStream(
     provider = provider || p;
     slots = data.slots;
     category = data.category;
-    if (reply === null) decide({ urgency: data.urgency, done: data.done, topic: data.question_topic ?? undefined }, lang === "en" ? data.next_question_en : data.next_question_local ?? data.next_question_en);
+    if (!decided)
+      decide(
+        { urgency: data.urgency, done: data.done, topic: data.question_topic ?? undefined },
+        // Kannada wording is made from the English question (see decide)
+        lang === "en" || (lang === "kn" && KANNADA_VIA_ENGLISH) ? data.next_question_en : data.next_question_local ?? data.next_question_en
+      );
   }
+  await replyReady; // Kannada wording, if any, is ready before the turn is saved
   const llmMs = Date.now() - tL;
-  tr.stages.llm = { status: "done", ms: llmMs, provider: provider || "Groq", detail: `first token ${firstTokenMs} ms · question at ${replyAtMs} ms` };
+  tr.stages.llm = {
+    status: "done",
+    ms: llmMs,
+    provider: provider || "Groq",
+    detail: [`first token ${firstTokenMs} ms`, `question at ${replyAtMs} ms`, knDetail].filter(Boolean).join(" · "),
+  };
 
   if (process.env.BAYAAN_DEBUG === "1") console.log("[turn:raw]", JSON.stringify(buf.slice(0, 900)));
   // ── GUARDS + state
@@ -233,7 +263,7 @@ export async function runTurnStream(
     c.askedTopics = asked;
   }
   c.interviewDone = done;
-  c.turns.push({ role: "assistant", text: `${ackText} ${reply}`, text_en: `${ackText} ${reply}`, at: Date.now() });
+  c.turns.push({ role: "assistant", text: `${ackText} ${reply}`, text_en: `${ackText} ${replyEn ?? reply}`, at: Date.now() });
   await saveCase(c);
   tr.stages.guards = tr.stages.guards ?? {
     status: "done",

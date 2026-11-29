@@ -133,6 +133,61 @@ Return ONLY JSON: {"text": "<translation>"}`,
   return (data.text ?? "").trim();
 }
 
+// ---------------- Spoken Kannada questions ----------------
+const KN_CHAT_MODEL = process.env.SARVAM_KN_MODEL || "sarvam-105b-conversations";
+const KN_SYSTEM = `You turn one English question into the same question in everyday spoken Kannada, the way a kind person in Bengaluru talks to someone who just reported a crime.
+Rules:
+- Keep EXACTLY the same meaning. Do not add, drop or change anything (no extra questions, no names, no greetings).
+- Spoken style (ಹಾಕಿದ್ರು, ನೋಡಿದ್ರಾ, ಹತ್ರ, ಗೊತ್ತಾ), correct Kannada grammar and spelling, respectful (ನೀವು / ನಿಮ್ಮ).
+- Keep common English words in English letters the way people say them: phone, bike, colour, CCTV, value, model, IMEI, name, time, cash, cards, police, helmet.
+- Kannada words in Kannada script. Numbers as digits.
+Output only the Kannada question, one line.`;
+
+/**
+ * The interview model writes the next question in simple English; this turns it into natural spoken
+ * Kannada (+ everyday English words). General LLMs write stiff or ungrammatical Kannada
+ * ("ಧರಿಸಿದ್ದ್ರು", "ನೀವು ಯಾವಾ CCTV footage ಇದಿತೇ?"); Sarvam's conversational model is built for it.
+ * ~0.3 s. Falls back to Sarvam translate, then to the English question.
+ */
+export async function spokenKannada(questionEn: string): Promise<{ text: string; via: string }> {
+  if (sarvamAvailable()) {
+    try {
+      const res = await fetch(`${BASE}/v1/chat/completions`, {
+        method: "POST",
+        headers: { "api-subscription-key": process.env.SARVAM_API_KEY!, "Content-Type": "application/json" },
+        body: JSON.stringify({
+          model: KN_CHAT_MODEL,
+          temperature: 0.1,
+          max_tokens: 200,
+          messages: [
+            { role: "system", content: KN_SYSTEM },
+            { role: "user", content: questionEn },
+          ],
+        }),
+        signal: AbortSignal.timeout(2_500),
+      });
+      if (!res.ok) {
+        const body = await res.text();
+        reportSarvamFailure(res.status, body);
+        throw new Error(`${res.status} ${body.slice(0, 200)}`);
+      }
+      const data = (await res.json()) as { choices?: { message?: { content?: string | null } }[] };
+      const text = (data.choices?.[0]?.message?.content ?? "").replace(/<think>[\s\S]*?<\/think>/g, "").split("\n").map((l) => l.trim()).find(Boolean) ?? "";
+      if (inScript(text, "kn")) return { text, via: KN_CHAT_MODEL };
+      throw new Error("reply not in Kannada script");
+    } catch (e) {
+      console.warn("[kannada] rewrite failed, using translate:", (e as Error).message);
+    }
+  }
+  try {
+    const text = await translate(questionEn, "en", "kn");
+    if (text && inScript(text, "kn")) return { text, via: "translate" };
+  } catch {
+    /* fall through */
+  }
+  return { text: questionEn, via: "english" };
+}
+
 /** Translate text, preserving line breaks. No-op when from === to. */
 export async function translate(text: string, from: Lang, to: Lang): Promise<string> {
   if (!text.trim() || from === to) return text;

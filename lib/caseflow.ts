@@ -1,8 +1,8 @@
 import "server-only";
 import { chatJSON } from "./llm";
 import { candidateSections, isKnownSection } from "./legal";
-import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN, canonicalTopic, topicAnswered } from "./prompts";
-import { speechToText, textToSpeech, translate, translateFields } from "./sarvam";
+import { correctionMessages, draftMessages, interviewMessages, MAX_QUESTIONS, RIGHTS_EN, RIGHTS_LOCAL, RIGHTS_SCRIPT_EN, KANNADA_VIA_ENGLISH, canonicalTopic, topicAnswered } from "./prompts";
+import { speechToText, spokenKannada, textToSpeech, translate, translateFields } from "./sarvam";
 import { sarvamAvailable } from "./sarvamStatus";
 import { isMixed, langFromText, speechLang, stickyLang } from "./language";
 import { getCase, newCaseId, saveCase } from "./store";
@@ -203,6 +203,8 @@ export async function runTurn(caseId: string, input: { wav?: Uint8Array; text?: 
     if (qTopic) asked.push(qTopic);
     c.askedTopics = asked;
     if (c.lang === "en") reply = replyEn;
+    // Kannada: natural spoken wording from the English question (same as the streamed turn)
+    else if (c.lang === "kn" && KANNADA_VIA_ENGLISH) reply = `${ack} ${(await spokenKannada(data.next_question_en!)).text}`;
     else if (!useSarvam && data.next_question_local) reply = `${ack} ${data.next_question_local}`;
     else reply = `${ack} ${await localize(data.next_question_en!, c.lang)}`;
   }

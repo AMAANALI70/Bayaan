@@ -238,11 +238,18 @@ export const RIGHTS_LOCAL: Record<"hi" | "kn", string[]> = {
  * the structured slots are still being written:
  *   META {...}   SAY <question>   DATA {...}
  */
+/** Kannada questions are written in English and turned into spoken Kannada by lib/sarvam.ts spokenKannada(). */
+export const KANNADA_VIA_ENGLISH = process.env.BAYAAN_KN_REWRITE !== "off";
+
 export function interviewStreamMessages(c: CaseRecord, latest: string) {
+  const viaEnglish = c.lang === "kn" && KANNADA_VIA_ENGLISH;
+  const style = viaEnglish
+    ? `The person is speaking Kannada${c.mixed ? " mixed with English" : ""}. Write the SAY question in short, simple, clear English (max 10 words, ONE thing only, no "and", no "if you have it"): it is turned into natural spoken Kannada for them automatically. Be concrete (say "hit you with a hand or a stick", not "attack"; "phone's value in rupees", not "loss").`
+    : replyStyle(c);
   const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking. The person may be scared or not very literate. Be calm and brief.
 
 The person may speak Hindi, Kannada or English, or mix them; the language was detected from their voice. Understand it directly.
-${replyStyle(c)}
+${style}
 
 Each turn:
 1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
