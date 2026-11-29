@@ -65,18 +65,34 @@ export function wantsToFinish(text: string): boolean {
   return s.trim() === "";
 }
 
-export const FIXED: Record<"hi" | "kn", { done: string; danger: string; unclear: string }> = {
+export const FIXED: Record<"hi" | "kn", { done: string; danger: string; unclear: string; goAhead: string }> = {
   hi: {
     done: "मुझे ज़रूरी जानकारी मिल गई है। अब मैं आपकी शिकायत लिख रहा हूँ।",
     danger: "अगर आप अभी खतरे में हैं, तो तुरंत 112 पर कॉल करें। मैं आपकी शिकायत तैयार कर रहा हूँ।",
     unclear: "माफ़ कीजिए, मैं ठीक से सुन नहीं पाया। कृपया फिर से बोलिए।",
+    goAhead: "आराम से बताइए, क्या हुआ था?",
   },
   kn: {
     done: "ನನಗೆ ಬೇಕಾದ ಮಾಹಿತಿ ಸಿಕ್ಕಿದೆ. ಈಗ ನಿಮ್ಮ ದೂರನ್ನು ಬರೆಯುತ್ತಿದ್ದೇನೆ.",
     danger: "ನೀವು ಈಗ ಅಪಾಯದಲ್ಲಿದ್ದರೆ, ತಕ್ಷಣ 112ಗೆ ಕರೆ ಮಾಡಿ. ನಾನು ನಿಮ್ಮ ದೂರನ್ನು ಸಿದ್ಧಪಡಿಸುತ್ತಿದ್ದೇನೆ.",
     unclear: "ಕ್ಷಮಿಸಿ, ನನಗೆ ಸರಿಯಾಗಿ ಕೇಳಿಸಲಿಲ್ಲ. ದಯವಿಟ್ಟು ಮತ್ತೊಮ್ಮೆ ಹೇಳಿ.",
+    goAhead: "ನಿಧಾನವಾಗಿ ಹೇಳಿ, ಏನಾಯ್ತು?",
   },
 };
+
+/** Sounds people make before they start: um, uh, so, yeah, hello, okay, haan, ಹಾಂ, "oh what?"… */
+const FILLER_WORDS = new Set([
+  "um", "umm", "uh", "uhh", "uhm", "hmm", "hm", "ah", "oh", "er", "eh", "so", "yeah", "yes", "ya", "yep", "ok", "okay", "hello", "hi", "hey",
+  "what", "well", "like", "right", "sure", "start", "haan", "han", "ha", "ji", "achha", "acha", "theek", "hai", "toh", "bas", "matlab",
+  "हाँ", "हां", "जी", "अच्छा", "ठीक", "है", "हम्म", "तो", "हैलो", "ಹಾಂ", "ಹೌದು", "ಸರಿ", "ಓ", "ಏನು", "ಹಲೋ", "ಅದು",
+]);
+
+/** True when the message has no content at all, only filler words (at most 8 of them). */
+export function isFillerOnly(text: string): boolean {
+  // \p{M} keeps Indic vowel signs (the ाँ in हाँ, the ಾಂ in ಹಾಂ)
+  const words = text.toLowerCase().replace(/[^\p{L}\p{M}\p{N}\s]+/gu, " ").split(/\s+/).filter(Boolean);
+  return words.length > 0 && words.length <= 8 && words.every((w) => FILLER_WORDS.has(w));
+}
 
 export async function createCase(lang: Lang): Promise<CaseRecord> {
   const now = Date.now();
@@ -349,9 +365,41 @@ export async function applyCorrection(caseId: string, input: { wav?: Uint8Array;
   return { case: updated, said, ack, ackLang, audio: await safeTts(ack, ackLang) };
 }
 
+/** Placeholder signatures the letter writer uses when the name is not known yet. */
+const NAME_PLACEHOLDER = /^(the )?complainant$|^शिकायतकर्ता$|^प्रार्थी$|^ದೂರುದಾರ(ರು)?$|^ಅರ್ಜಿದಾರ(ರು)?$/i;
+const DATE_LINE = /^(date|तिथि|दिनांक|ದಿನಾಂಕ)\s*[:：]/i;
+
+/**
+ * Put the complainant's name into a letter written before the name was known (it is usually typed on
+ * the review screen after the interview): the signature line above "Date:", and in English the
+ * opening "I wish to report…". A corrected name replaces the earlier one.
+ */
+export function putNameInLetter(body: string | undefined, name: string, prevName?: string, english = false): string | undefined {
+  if (!body || !name.trim()) return body;
+  if (prevName && prevName !== name && body.includes(prevName)) return body.split(prevName).join(name);
+  const hadName = body.includes(name); // checked before the signature is filled in
+  const lines = body.split("\n");
+  // the signature is the last non-empty line above "Date:" (there may be a blank line between)
+  const dateAt = lines.findIndex((l) => DATE_LINE.test(l.trim()));
+  let sig = dateAt - 1;
+  while (sig > 0 && !lines[sig].trim()) sig--;
+  if (dateAt > 0 && sig >= 0 && NAME_PLACEHOLDER.test(lines[sig].trim())) lines[sig] = name;
+  let out = lines.join("\n");
+  if (english && !hadName) out = out.replace(/\bI (wish|would like|am writing|want) to (report|file|lodge)\b/, `I, ${name}, $1 to $2`);
+  return out;
+}
+
 export async function updateContact(caseId: string, contact: { name?: string; phone?: string; address?: string }) {
   const c = await mustGet(caseId);
-  if (contact.name) c.slots.complainant_name = contact.name.slice(0, 80);
+  if (contact.name?.trim()) {
+    const name = contact.name.trim().slice(0, 80);
+    const prev = c.slots.complainant_name;
+    c.slots.complainant_name = name;
+    if (c.draft) {
+      c.draft.body_en = putNameInLetter(c.draft.body_en, name, prev, true) ?? c.draft.body_en;
+      c.draft.body_local = putNameInLetter(c.draft.body_local, name, prev);
+    }
+  }
   if (contact.phone) c.slots.complainant_phone = contact.phone.slice(0, 20);
   if (contact.address) c.slots.complainant_address = contact.address.slice(0, 200);
   await saveCase(c);

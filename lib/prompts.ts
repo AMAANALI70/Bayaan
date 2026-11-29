@@ -81,7 +81,7 @@ export function answeredTopics(slots: CaseRecord["slots"]): string[] {
 export const CATEGORIES =
   "theft | snatching | robbery | burglary | assault | threat | cyber_fraud | cheating | harassment_women | stalking | domestic_violence | property_damage | trespass | missing_person | kidnapping | other";
 
-export function interviewMessages(c: CaseRecord, latestEn: string) {
+export function interviewMessages(c: CaseRecord, latestEn: string, avoidTopics: string[] = []) {
   const system = `You are the intake assistant inside "Bayaan", a voice app that helps Indian citizens write a police complaint (FIR) by speaking.
 The person may be scared, upset, or not very literate. Be calm, warm and brief.
 
@@ -128,7 +128,11 @@ Current slots: ${JSON.stringify(c.slots)}
 Category so far: ${c.category}
 questions_asked: ${c.questionsAsked}
 Topics already asked (in order): ${JSON.stringify(c.askedTopics ?? [])}. Re-ask a topic at most once, and only if the person clearly did not answer it; never ask a topic that appears twice.
-Topics already answered (do NOT ask these, and do not ask about anything in the latest message): ${JSON.stringify(answeredTopics(c.slots))}
+Topics already answered (do NOT ask these, and do not ask about anything in the latest message): ${JSON.stringify(answeredTopics(c.slots))}${
+    avoidTopics.length
+      ? `\nDo NOT ask about ${JSON.stringify(avoidTopics)} now (already asked enough). Ask about a DIFFERENT missing detail (items/value, the accused, injuries, witnesses/CCTV, name), or set done true if nothing important is missing.`
+      : ""
+  }
 Conversation so far:
 ${history || "(none)"}
 
@@ -175,7 +179,7 @@ Respected Sir/Madam,
 
 <Para 1: who I am (name if known) and that I wish to report an offence.>
 <Para 2+: what happened — date, time, place, sequence of events, description of the accused, injuries.>
-<Para: property / money lost with identifiers (IMEI, transaction IDs, amounts).>
+<Para: property / money lost: list EVERY item, card and document by name with identifiers and values (IMEI, transaction IDs, amounts) — e.g. "a laptop worth about ₹50,000, about ₹20,000 in cash, my PAN card, my debit card and my credit cards". Never summarise as "several cards" or "important papers" when the complainant named them; the police need each card and document to block or reissue it.>
 <Para: witnesses and evidence available.>
 <Para: request — "I request you to kindly register an FIR under the relevant sections of law and take necessary action. As per Section 173 of the Bharatiya Nagarik Suraksha Sanhita, 2023, I request that this information be recorded and a copy of the FIR be given to me free of cost.">
 
@@ -192,6 +196,8 @@ Category: ${c.category}
 Station: ${meta.station}
 Today's date: ${meta.date}
 Complainant contact (may be empty): name=${c.slots.complainant_name || ""}, phone=${c.slots.complainant_phone || ""}, address=${c.slots.complainant_address || ""}
+The complainant's own words (speech transcript, may mix Hindi/Kannada/English and contain filler or mishearings; use it only to recover details the slots summarised away, such as each item, card or document named — never add anything not said):
+${c.turns.filter((t) => t.role === "user").map((t) => `- ${t.text}`).join("\n") || "(none)"}
 Candidate sections (choose only from these):
 ${candidates.map((s) => `- ${s.act} ${s.section}: ${s.title} — covers: ${s.covers}`).join("\n")}`;
 
@@ -255,7 +261,7 @@ Each turn:
 1. Classify urgency: "immediate_danger" if they are in danger RIGHT NOW (being followed, attacker nearby, ongoing violence, child missing now); "urgent" for cyber fraud in the last 48 h, missing person, recent violence; else "normal".
 2. Decide the single most important missing detail for a police complaint and ask ONE short spoken question (max 14 words), in the reply style above. Priorities: what happened → when → where (place/landmark, city) → who did it (known person or description: number of people, clothes, vehicle, plate) → what was taken (item, value, IMEI) or for fraud: amount, transaction ID, fraudster's number/UPI, bank/app → injuries → witnesses/CCTV → finally the person's full name (once). Never ask for phone number or address. Never ask about anything the person has already told you, INCLUDING what they just said in this message (if they just gave the value, do not ask the value), and never ask again about something they said they do not know (e.g. "IMEI ನನಗೆ ಗೊತ್ತಿಲ್ಲ" means do not ask the IMEI). Never ask a topic listed as "already answered". A topic may be re-asked once (in different words) only if the person skipped it. If nothing important is missing, set done = true instead of inventing a question.
 3. done = true when what/when/where/who-or-description/loss are reasonably covered, or questions_asked >= ${MAX_QUESTIONS}, or the person says they know nothing more. If urgency is immediate_danger, done = true.
-4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far. Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
+4. Merge new facts into the slots (never invent; keep earlier facts unless corrected). "narrative" = clear chronological first-person English account of everything said so far, naming every item, card and document (never "several cards" or "some documents"). Convert relative dates ("kal raat", "yesterday") to a real date using the current date.
 
 Write EXACTLY three lines and nothing else:
 META {"new":"...","urgency":"...","done":...,"topic":"..."}
@@ -263,7 +269,7 @@ META {"new":"...","urgency":"...","done":...,"topic":"..."}
 SAY <the question, in the reply style above, or - if done. It is spoken aloud: no slashes, brackets, lists or "e.g.">
 DATA {"slots":{...every fact of THIS case so far, filled in...},"category":"..."}
 
-DATA must contain the actual facts from the conversation, in English. Slot keys: incident_type, date_time, location, narrative, accused_known (boolean), accused_description, injuries, property_lost (list of {item, value, identifier}), financial_loss ({amount, transaction_ids, fraudster_contact, bank_or_app}), witnesses, evidence, complainant_name. Leave out keys that are unknown. "category" is exactly ONE of: ${CATEGORIES} (phone/chain/purse grabbed from a person = snatching; money taken by a fake bank call = cyber_fraud).
+DATA must contain the actual facts from the conversation, in English. Slot keys: incident_type, date_time, location, narrative, accused_known (boolean), accused_description, injuries, property_lost (list of {item, value, identifier}: ONE entry per thing, each card and document separately, e.g. "PAN card", "debit card", "credit card", "Aadhaar card", "laptop", "cash"), financial_loss ({amount, transaction_ids, fraudster_contact, bank_or_app}), witnesses, evidence, complainant_name. Leave out keys that are unknown. "category" is exactly ONE of: ${CATEGORIES} (phone/chain/purse grabbed from a person = snatching; money taken by a fake bank call = cyber_fraud).
 
 FORMAT EXAMPLE ONLY (a different case — never copy its facts):
 META {"new":"phone snatched near station by two men on bike","urgency":"normal","done":false,"topic":"items"}

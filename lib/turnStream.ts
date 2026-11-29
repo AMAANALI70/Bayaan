@@ -2,6 +2,7 @@ import "server-only";
 import {
   ACK,
   FIXED,
+  isFillerOnly,
   wantsToFinish,
   asCategory,
   asUrgency,
@@ -23,10 +24,11 @@ export type Emit = (event: string, data: unknown) => void;
 const DANGER_EN = "If you are in danger right now, please call 112 immediately. I am preparing your complaint.";
 const DONE_EN = "I have what I need. I am now writing your complaint.";
 const UNCLEAR_EN = "Sorry, I couldn't hear that clearly. Please say it again.";
+const GO_AHEAD_EN = "Take your time. Please tell me what happened.";
 
 /** Checked, fixed sentences (never generated) in the language the person is speaking. */
-function fixedLine(kind: "done" | "danger" | "unclear", lang: Lang) {
-  if (lang === "en") return kind === "done" ? DONE_EN : kind === "danger" ? DANGER_EN : UNCLEAR_EN;
+function fixedLine(kind: "done" | "danger" | "unclear" | "goAhead", lang: Lang) {
+  if (lang === "en") return kind === "done" ? DONE_EN : kind === "danger" ? DANGER_EN : kind === "goAhead" ? GO_AHEAD_EN : UNCLEAR_EN;
   return FIXED[lang][kind];
 }
 
@@ -95,12 +97,16 @@ export async function runTurnStream(
   tr.userText = userText;
   emit("heard", { userText, ms: heardMs, lang, mixed });
 
-  if (!userText) {
-    const msg = fixedLine("unclear", lang);
+  // nothing heard, or (before the person has told anything) only "um, uh, so, yeah…": invite them
+  // to go on, without using up one of the questions
+  const nothingYet = !c.turns.some((t) => t.role === "user");
+  const onlyFiller = Boolean(userText) && nothingYet && isFillerOnly(userText);
+  if (!userText || onlyFiller) {
+    const msg = fixedLine(onlyFiller ? "goAhead" : "unclear", lang);
     emit("reply", { text: msg, ack: false, lang });
     emit("audio", { clips: await cachedTts(msg, lang), lang });
     emit("state", { done: false, slots: c.slots, urgency: c.urgency, category: c.category });
-    tr.stages.llm = { status: "skipped", detail: "nothing heard" };
+    tr.stages.llm = { status: "skipped", detail: onlyFiller ? "only filler words · not counted as a question" : "nothing heard" };
     tr.totalMs = Date.now() - t0;
     await saveTrace(tr, true);
     emit("end", {});
@@ -134,12 +140,13 @@ export async function runTurnStream(
   let tTts = 0;
   let replyLang: Lang = lang;
   let decided = false;
+  const blocked: { topics: string[] | null } = { topics: null }; // topics the model tried to repeat; the fallback must avoid them
   let replyEn: string | null = null; // the English question, when Kannada wording is made from it
   let replyReady: Promise<void> = Promise.resolve();
   let knDetail = "";
 
   const asked = [...(c.askedTopics ?? [])];
-  const decide = (meta: { urgency?: string; done?: boolean; topic?: string } | null, say: string | null) => {
+  const decide = (meta: { urgency?: string; done?: boolean; topic?: string } | null, say: string | null, secondTry = false) => {
     urgency = asUrgency(meta?.urgency ?? c.urgency);
     topic = canonicalTopic(meta?.topic);
     // asked twice already, or asked before and already answered (c.slots = facts before this turn)
@@ -150,8 +157,14 @@ export async function runTurnStream(
     const sameAsBefore =
       Boolean(say && norm(say)) && c.turns.some((t) => t.role === "assistant" && (norm(t.text).endsWith(norm(say!)) || norm(t.text_en ?? "").endsWith(norm(say!))));
     const repeat = times >= 2 || (times >= 1 && topicAnswered(topic, c.slots)) || sameAsBefore;
-    done =
-      Boolean(meta?.done) || wantsFinish || repeat || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
+    const stop = Boolean(meta?.done) || wantsFinish || !say || say === "-" || c.questionsAsked >= MAX_QUESTIONS || urgency === "immediate_danger";
+    // A repeat with questions left: ask the model once more for a DIFFERENT question (fallback call
+    // below) instead of ending the interview — ending here once stopped before the items were asked.
+    if (repeat && !stop && !secondTry) {
+      blocked.topics = [...new Set([...(topic ? [topic] : []), ...asked.filter((x, i) => asked.indexOf(x) !== i)])];
+      return;
+    }
+    done = stop || repeat;
     decided = true;
     const fixed = urgency === "immediate_danger" ? fixedLine("danger", lang) : done ? fixedLine("done", lang) : null;
     const question = fixed ?? say!.replace(/^[-–\s]+/, "").trim();
@@ -179,7 +192,7 @@ export async function runTurnStream(
   };
 
   const tryEarly = () => {
-    if (decided) return;
+    if (decided || blocked.topics) return;
     const lines = buf.split("\n");
     const sayIdx = lines.findIndex((l) => l.trimStart().startsWith("SAY"));
     if (sayIdx < 0 || lines.length <= sayIdx + 1) return; // SAY line not finished yet
@@ -203,7 +216,7 @@ export async function runTurnStream(
   } catch (e) {
     console.warn("[turn] stream failed:", (e as Error).message);
   }
-  if (!decided && buf.includes("SAY")) {
+  if (!decided && !blocked.topics && buf.includes("SAY")) {
     buf += "\n";
     tryEarly();
   }
@@ -223,7 +236,7 @@ export async function runTurnStream(
 
   // Fallback: the stream broke or the format was not followed → one plain JSON call
   if (!decided || !slots) {
-    tr.stages.guards = { status: "done", detail: "format fallback used" };
+    tr.stages.guards = { status: "done", detail: blocked.topics ? `repeat of ${blocked.topics.join(", ")} · asked for another question` : "format fallback used" };
     const { data, provider: p } = await chatJSON<{
       slots: Partial<CaseSlots>;
       category: string;
@@ -232,7 +245,7 @@ export async function runTurnStream(
       next_question_local?: string | null;
       question_topic?: string | null;
       done: boolean;
-    }>(interviewMessages(c, userText));
+    }>(interviewMessages(c, userText, blocked.topics ?? []));
     provider = provider || p;
     slots = data.slots;
     category = data.category;
@@ -240,7 +253,8 @@ export async function runTurnStream(
       decide(
         { urgency: data.urgency, done: data.done, topic: data.question_topic ?? undefined },
         // Kannada wording is made from the English question (see decide)
-        lang === "en" || (lang === "kn" && KANNADA_VIA_ENGLISH) ? data.next_question_en : data.next_question_local ?? data.next_question_en
+        lang === "en" || (lang === "kn" && KANNADA_VIA_ENGLISH) ? data.next_question_en : data.next_question_local ?? data.next_question_en,
+        true // second try: a repeat now ends the interview
       );
   }
   await replyReady; // Kannada wording, if any, is ready before the turn is saved
