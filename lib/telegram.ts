@@ -3,19 +3,30 @@ import { STATUS_LABEL, type CaseRecord } from "./types";
 
 const TOKEN = () => process.env.TELEGRAM_BOT_TOKEN;
 
-export async function tgSend(chatId: number, text: string) {
+/** Sends one message. Network failures (timeouts on the way to Telegram) are retried 3 times. */
+export async function tgSend(chatId: number, text: string): Promise<boolean> {
   const token = TOKEN();
-  if (!token) return;
-  try {
-    await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
-      signal: AbortSignal.timeout(10_000),
-    });
-  } catch (e) {
-    console.error("telegram send failed", e);
+  if (!token) return false;
+  const delays = [0, 1_000, 3_000];
+  for (const [i, wait] of delays.entries()) {
+    if (wait) await new Promise((r) => setTimeout(r, wait));
+    try {
+      const res = await fetch(`https://api.telegram.org/bot${token}/sendMessage`, {
+        method: "POST",
+        headers: { "Content-Type": "application/json" },
+        body: JSON.stringify({ chat_id: chatId, text, parse_mode: "HTML", disable_web_page_preview: true }),
+        signal: AbortSignal.timeout(10_000),
+      });
+      if (res.ok) return true;
+      // Telegram answered with a refusal (blocked bot, bad chat id): retrying will not help
+      console.error(`[telegram] send refused (${res.status}): ${(await res.text()).slice(0, 200)}`);
+      return false;
+    } catch (e) {
+      const err = e as Error & { cause?: { code?: string; message?: string } };
+      console.error(`[telegram] send attempt ${i + 1}/${delays.length} failed: ${err.cause?.code || err.cause?.message || err.message}`);
+    }
   }
+  return false;
 }
 
 function esc(s: string) {
