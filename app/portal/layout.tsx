@@ -1,6 +1,7 @@
 import Link from "next/link";
 import type { Metadata } from "next";
 import { TriangleAlert } from "lucide-react";
+import { PortalNav } from "./PortalNav";
 
 // Deliberately plain system type for the government-style portal, distinct from Bayaan
 const portalFont = { fontFamily: '"Segoe UI", Roboto, "Noto Sans", "Helvetica Neue", Arial, sans-serif' };
@@ -49,20 +50,7 @@ export default function PortalLayout({ children }: { children: React.ReactNode }
             Demo environment
           </span>
         </div>
-        <nav className="border-t border-white/10 bg-[#0e2f57]">
-          <div className="mx-auto flex max-w-[1240px] flex-wrap gap-1 px-2 text-[14px]">
-            {[
-              ["/portal", "Home"],
-              ["/", "File by voice (Bayaan)"],
-              ["/track", "Track complaint status"],
-              ["/portal/officer", "Officer desk"],
-            ].map(([href, label]) => (
-              <Link key={href} href={href} className="px-3.5 py-2.5 text-white/85 transition-colors hover:bg-white/10 hover:text-white">
-                {label}
-              </Link>
-            ))}
-          </div>
-        </nav>
+        <PortalNav />
       </header>
 
       {children}
