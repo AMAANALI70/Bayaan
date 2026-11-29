@@ -276,6 +276,33 @@ export function assignStation(location = ""): { station: string; district: strin
   return { station, district };
 }
 
+/** Devanagari, Bengali…Malayalam blocks: any Indian script (the English letter must contain none). */
+const INDIC_SCRIPT = /[ऀ-෿]/;
+
+/** Rewrite any non-English-script words in English spelling, changing nothing else. No call when clean. */
+export async function englishOnly<T extends Record<string, string>>(fields: T): Promise<T> {
+  if (!Object.values(fields).some((v) => INDIC_SCRIPT.test(v ?? ""))) return fields;
+  try {
+    const { data } = await chatJSON<T>(
+      [
+        {
+          role: "system",
+          content:
+            'These fields are an English police complaint. Some words are written in Hindi (Devanagari) or Kannada script. Replace ONLY those words with their usual English spelling (place names as people write them in English, e.g. "गोपनकोपा" → "Gopankoppa"; other words translated into English). Change nothing else: same text, same line breaks. Return ONLY JSON with the same keys.',
+        },
+        { role: "user", content: JSON.stringify(fields) },
+      ],
+      { temperature: 0, maxTokens: 3000, prefer: "small" }
+    );
+    const out = { ...fields };
+    for (const k of Object.keys(fields) as (keyof T)[]) if (typeof data[k] === "string" && data[k]) out[k] = data[k];
+    return out;
+  } catch (e) {
+    console.warn("[draft] English-only fix failed:", (e as Error).message);
+    return fields;
+  }
+}
+
 export async function buildDraft(caseId: string): Promise<CaseRecord> {
   const c = await mustGet(caseId);
   const tDraft = Date.now();
@@ -291,6 +318,13 @@ export async function buildDraft(caseId: string): Promise<CaseRecord> {
     summary_en: string;
     sections: { act: string; section: string; title: string; why: string }[];
   }>(draftMessages(c, candidates, { station, date }), { temperature: 0.2, maxTokens: 2500 });
+
+  // The English letter must be in English letters only. Speech-to-text sometimes writes a place name in
+  // Devanagari/Kannada ("गोपनकोपा"); if any slips through, have it written in English spelling.
+  const englishFixed = await englishOnly({ subject: data.subject_en, body: data.body_en, summary: data.summary_en });
+  data.subject_en = englishFixed.subject;
+  data.body_en = englishFixed.body;
+  data.summary_en = englishFixed.summary;
 
   // keep only sections that exist in our verified list
   const sections = (data.sections ?? [])
