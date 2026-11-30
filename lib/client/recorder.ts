@@ -1,5 +1,6 @@
 "use client";
 import { encodeWav, resample } from "../wav";
+import { micStream, runningContext } from "./audioSession";
 
 /**
  * Mic recorder that captures raw PCM, shows a live level, ends the turn after a
@@ -47,12 +48,10 @@ export class VoiceRecorder {
   constructor(private opts: RecorderOptions = {}) {}
 
   async start() {
-    this.stream = await navigator.mediaDevices.getUserMedia({
-      audio: { echoCancellation: true, noiseSuppression: true, autoGainControl: true, channelCount: 1 },
-    });
-    const Ctx = window.AudioContext || (window as unknown as { webkitAudioContext: typeof AudioContext }).webkitAudioContext;
-    this.ctx = new Ctx();
-    await this.ctx.resume();
+    // one shared mic stream and AudioContext for the whole page (see audioSession.ts): phones only let
+    // an AudioContext start inside a tap, and later turns start listening by themselves
+    this.stream = await micStream();
+    this.ctx = await runningContext();
     this.source = this.ctx.createMediaStreamSource(this.stream);
     this.node = this.ctx.createScriptProcessor(2048, 1, 1);
     this.pending = [];
@@ -143,11 +142,10 @@ export class VoiceRecorder {
     const now = performance.now();
     this.endWaitMs = this.heardVoice ? Math.round(now - this.lastVoiceAt) : 0;
     this.speechMs = this.heardVoice ? Math.round(this.lastVoiceAt - this.firstVoiceAt) : 0;
+    if (this.node) this.node.onaudioprocess = null;
     this.node?.disconnect();
     this.source?.disconnect();
-    this.stream?.getTracks().forEach((t) => t.stop());
-    const wav = this.flush();
-    await this.ctx?.close().catch(() => {});
-    return wav;
+    // the shared stream and context stay open for the next turn; releaseMic() turns the mic off
+    return this.flush();
   }
 }

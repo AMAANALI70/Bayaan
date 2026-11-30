@@ -1,5 +1,6 @@
 "use client";
 import { LANGS, type Lang } from "../types";
+import { audioContext } from "./audioSession";
 
 /**
  * Plays base64 WAV clips in sequence through ONE <audio> element that was
@@ -15,6 +16,8 @@ const SILENT = "data:audio/wav;base64,UklGRiQAAABXQVZFZm10IBAAAAABAAEAQB8AAIA+AA
 
 export function unlockAudio() {
   if (typeof window === "undefined") return;
+  // also wake the shared AudioContext the microphone uses, while we are still inside the tap
+  audioContext();
   if (!el) el = new Audio();
   el.src = SILENT;
   el.play().catch(() => {});

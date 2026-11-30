@@ -10,6 +10,7 @@ import { KeyBanner } from "@/components/KeyBanner";
 import { VoiceRecorder } from "@/lib/client/recorder";
 import { silenceNeeded } from "@/lib/endOfTurn";
 import { enqueue, playClips, resetQueue, unlockAudio } from "@/lib/client/player";
+import { releaseMic } from "@/lib/client/audioSession";
 import { ApiError, apiError, reportTrace, streamTurn, transcribePiece } from "@/lib/client/turn";
 import { t } from "@/lib/i18n";
 import { langFromBrowser, langFromCode, styleLabel } from "@/lib/language";
@@ -79,6 +80,7 @@ export default function Conversation() {
     () => () => {
       resetQueue();
       recorder.current?.stop();
+      releaseMic();
     },
     []
   );

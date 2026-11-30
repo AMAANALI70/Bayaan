@@ -12,6 +12,7 @@ import { Ribbon } from "@/components/Ribbon";
 import { StatusLabel, Timeline } from "@/components/Timeline";
 import { VoiceRecorder } from "@/lib/client/recorder";
 import { playClips, stopAudio, unlockAudio } from "@/lib/client/player";
+import { releaseMic } from "@/lib/client/audioSession";
 import { stamp } from "@/lib/client/sakuga";
 import { t } from "@/lib/i18n";
 import { routesFor } from "@/lib/routing";
@@ -97,7 +98,13 @@ export default function Review({ id }: { id: string }) {
       .catch(() => {});
   }, [id]);
 
-  useEffect(() => () => stopAudio(), []);
+  useEffect(
+    () => () => {
+      stopAudio();
+      releaseMic();
+    },
+    []
+  );
 
   // entrance: sections rise once (taste: 520 ms, 60 ms stagger)
   useGSAP(
