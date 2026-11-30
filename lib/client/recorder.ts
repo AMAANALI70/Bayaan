@@ -1,6 +1,6 @@
 "use client";
 import { encodeWav, resample } from "../wav";
-import { micStream, runningContext } from "./audioSession";
+import { micStream, releaseMic, runningContext } from "./audioSession";
 
 /**
  * Mic recorder that captures raw PCM, shows a live level, ends the turn after a
@@ -145,7 +145,10 @@ export class VoiceRecorder {
     if (this.node) this.node.onaudioprocess = null;
     this.node?.disconnect();
     this.source?.disconnect();
-    // the shared stream and context stay open for the next turn; releaseMic() turns the mic off
+    // Turn the microphone off between turns. While a mic is open, Android (and iOS) switch the phone
+    // into call mode and play Bayaan's voice at phone-call quality. The shared AudioContext stays
+    // alive, which is what lets the next turn start listening without a tap.
+    releaseMic();
     return this.flush();
   }
 }

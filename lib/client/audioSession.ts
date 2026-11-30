@@ -6,8 +6,9 @@
  * Why: phone browsers (iOS Safari above all, often Chrome on Android) only let an AudioContext start
  * inside a tap. Bayaan starts listening again by itself after it speaks; that moment is not a tap, so a
  * fresh AudioContext created then stays suspended and the phone hears nothing until the person taps
- * the orb. Laptops are more lenient, which is why only phones needed the tap. Keeping one context and
- * one stream alive makes hands-free work the same everywhere.
+ * the orb. Laptops are more lenient, which is why only phones needed the tap. Keeping one context
+ * alive makes hands-free work the same everywhere. The mic itself is closed between turns: an open
+ * mic puts phones in call mode, which plays Bayaan's voice at phone-call quality.
  */
 let ctx: AudioContext | null = null;
 let stream: MediaStream | null = null;
@@ -30,7 +31,7 @@ export async function runningContext(): Promise<AudioContext> {
   return c;
 }
 
-/** The microphone stream, asked for once and kept open while the page is in use. */
+/** The microphone stream for one turn; the recorder releases it when the turn ends (see recorder.ts). */
 export async function micStream(): Promise<MediaStream> {
   if (stream && stream.getAudioTracks().some((t) => t.readyState === "live")) return stream;
   if (!pending) {
