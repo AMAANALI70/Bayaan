@@ -197,11 +197,12 @@ export function Landing() {
             <div className="mt-10">
               <SpeakIn />
             </div>
-            <ul className="mt-16 grid gap-px overflow-hidden rounded-[20px] border border-line bg-line sm:grid-cols-3">
+            <ul className="mt-16 grid gap-px overflow-hidden rounded-[20px] border border-line bg-line sm:grid-cols-2 lg:grid-cols-4">
               {[
                 ["112", "Danger right now"],
                 ["1930", "Money taken online"],
                 ["181", "Women's helpline"],
+                ["1098", "Child helpline"],
               ].map(([n, d]) => (
                 <li key={n} className="bg-night/90">
                   <a href={`tel:${n}`} className="press flex items-center justify-between gap-4 p-5 hover:bg-forest/40">
